@@ -1,0 +1,36 @@
+; Engine configuration file.
+; Configured and verified for Godot 4.8 on Linux (XWayland / X11 32-bit ARGB Always-on-Top Overlay).
+
+config_version=5
+
+[application]
+
+config/name="Just Another Overlay Window"
+config/description="100% offline reactive desktop pet overlay, input counter, and animation studio for Linux."
+config/version="0.1.0"
+run/main_scene="res://scenes/main_overlay.tscn"
+config/use_custom_user_dir=true
+config/custom_user_dir_name="godot/app_userdata/JustAnotherOverlayWindow"
+config/features=PackedStringArray("4.8", "GL Compatibility")
+run/max_fps=60
+boot_splash/bg_color=Color(0, 0, 0, 0)
+boot_splash/show_image=false
+config/icon="res://icon.svg"
+
+[display]
+
+window/size/viewport_width=320
+window/size/viewport_height=320
+window/size/resizable=false
+window/size/borderless=true
+window/size/always_on_top=true
+window/size/transparent=true
+window/size/no_focus=false
+window/subwindows/embed_subwindows=false
+window/per_pixel_transparency/allowed=true
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"
+renderer/rendering_method.mobile="gl_compatibility"
+viewport/transparent_background=true

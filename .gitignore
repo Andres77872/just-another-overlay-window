@@ -1,0 +1,15 @@
+.godot/
+bin/
+build/
+examples_packs/
+.user/
+__pycache__/
+export_credentials.cfg
+.agents
+.aws
+.codex
+.claude
+docs/
+
+AGENTS.md
+CLAUDE.md

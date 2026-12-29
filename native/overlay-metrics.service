@@ -1,0 +1,30 @@
+[Unit]
+Description=Offline Input Counter Micro-Daemon for Just Another Overlay Window (Zero-Keylogger)
+After=systemd-udevd.service
+
+[Service]
+Type=simple
+DynamicUser=yes
+SupplementaryGroups=input
+RuntimeDirectory=just-another-overlay-window
+RuntimeDirectoryMode=0755
+ExecStart=/usr/local/libexec/overlay-metrics-daemon --socket /run/just-another-overlay-window/metrics.sock --mode 0666
+Restart=always
+RestartSec=2
+
+# Strict offline & sandboxing guarantees
+PrivateNetwork=yes
+IPAddressDeny=any
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target
