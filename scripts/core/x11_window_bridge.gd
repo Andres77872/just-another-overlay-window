@@ -3,10 +3,16 @@ extends Node
 
 signal drag_state_changed(is_dragging: bool)
 signal window_drag_velocity(vel: Vector2)
+signal pointer_drag_velocity(vel: Vector2)
+
+# At 60 Hz a mouse can remain at the same integer pixel for several frames.
+# Keep the gait stable across these gaps, then report a deliberate stop.
+const DRAG_REST_SEC := 0.12
+const DRAG_FILTER_SEC := 0.065
 
 const SETTINGS_PATH := "user://overlay_window_state.json"
 
-var ghost_mode := false # Ghost mode with 26x26 corner unlock badge
+var ghost_mode := false
 var pure_ghost_mode := false # 100% full window click-through (controllable from Pet Studio)
 
 var _ewmh_applied := false
@@ -16,6 +22,9 @@ var _passthrough_timer := 0.0
 var is_dragging := false
 var _drag_mouse_offset := Vector2i.ZERO
 var _prev_win_pos := Vector2i.ZERO
+var _last_drag_pointer := Vector2i.ZERO
+var _drag_elapsed := 0.0
+var _travel_velocity := Vector2.ZERO
 
 func _ready() -> void:
 	restore_window_position()
@@ -29,17 +38,39 @@ func _process(delta: float) -> void:
 
 	if is_dragging:
 		var global_mouse := DisplayServer.mouse_get_position()
+		_sample_pointer(global_mouse,delta)
 		var target_pos := _snap_to_screen_edges(global_mouse - _drag_mouse_offset)
 		DisplayServer.window_set_position(target_pos)
 		var vel := Vector2(target_pos - _prev_win_pos) / maxf(delta, 0.004)
 		_prev_win_pos = target_pos
 		window_drag_velocity.emit(vel.limit_length(2400.0))
 
+## A snap to a screen edge moves the window without moving the hand. Apply
+## that impulse to springs only. Gait follows actual pointer displacement.
+func _sample_pointer(point: Vector2i, delta: float) -> void:
+	_drag_elapsed += delta
+	if point == _last_drag_pointer:
+		if _drag_elapsed >= DRAG_REST_SEC and not _travel_velocity.is_zero_approx():
+			_travel_velocity = Vector2.ZERO
+			pointer_drag_velocity.emit(Vector2.ZERO)
+		return
+	var speed := Vector2(point - _last_drag_pointer) / maxf(0.004,minf(_drag_elapsed,DRAG_REST_SEC))
+	if _travel_velocity.dot(speed) <= 0:
+		_travel_velocity = speed
+	else:
+		_travel_velocity = _travel_velocity.lerp(speed, 1.0 - exp(-_drag_elapsed / DRAG_FILTER_SEC))
+	_drag_elapsed = 0.0
+	_last_drag_pointer = point
+	pointer_drag_velocity.emit(_travel_velocity.limit_length(2400.0))
+
 func begin_drag() -> void:
 	if ghost_mode or pure_ghost_mode:
 		return
 	is_dragging = true
-	_drag_mouse_offset = DisplayServer.mouse_get_position() - DisplayServer.window_get_position()
+	_last_drag_pointer = DisplayServer.mouse_get_position()
+	_drag_elapsed = 0.0
+	_travel_velocity = Vector2.ZERO
+	_drag_mouse_offset = _last_drag_pointer - DisplayServer.window_get_position()
 	_prev_win_pos = DisplayServer.window_get_position()
 	# Expand input region to full window during drag so rapid mouse motion never loses pointer
 	DisplayServer.window_set_mouse_passthrough(PackedVector2Array())
@@ -65,7 +96,7 @@ func apply_x11_ewmh_overlay_flags() -> void:
 		OS.execute(helper, PackedStringArray([hex_id, "--setup"]), out, false)
 		_ewmh_applied = true
 
-func set_ghost_state(enable_ghost: bool, pure_100_percent: bool = false) -> void:
+func set_ghost_state(enable_ghost: bool, pure_100_percent: bool = false, unlock: Rect2 = Rect2()) -> void:
 	ghost_mode = enable_ghost
 	pure_ghost_mode = enable_ghost and pure_100_percent
 	var wid := DisplayServer.window_get_native_handle(DisplayServer.WINDOW_HANDLE)
@@ -81,21 +112,24 @@ func set_ghost_state(enable_ghost: bool, pure_100_percent: bool = false) -> void
 		if DisplayServer.get_name() == "X11" and wid != 0 and not helper.is_empty():
 			var out := []
 			OS.execute(helper, PackedStringArray(["0x%x" % wid, "--ghost", "0"]), out, false)
-		if ghost_mode:
-			# Only the top-right 34x34 unlock pill remains clickable; entire pet passes clicks through!
-			var wsz := DisplayServer.window_get_size()
-			var bx := float(wsz.x - 40)
-			var lock_poly := PackedVector2Array([
-				Vector2(bx, 6),
-				Vector2(float(wsz.x - 4), 6),
-				Vector2(float(wsz.x - 4), 40),
-				Vector2(bx, 40)
-			])
-			DisplayServer.window_set_mouse_passthrough(lock_poly)
+		if ghost_mode and unlock.has_area():
+			update_unlock_region(unlock)
 
-func update_interactive_silhouette(rig: CharacterRigRuntime, extra_rects: Array[Rect2]) -> void:
+func update_unlock_region(unlock: Rect2) -> void:
+	if ghost_mode and not pure_ghost_mode:
+		DisplayServer.window_set_mouse_passthrough(PackedVector2Array([
+			unlock.position, Vector2(unlock.end.x, unlock.position.y),
+			unlock.end, Vector2(unlock.position.x, unlock.end.y)
+		]))
+
+func update_interactive_silhouette(rig: PetRigBase, extra_rects: Array[Rect2]) -> void:
 	if is_dragging or pure_ghost_mode or ghost_mode or rig == null:
 		return
+	if rig is CharacterRigRuntime:
+		var region := CharacterRigRuntime.InputRegion.join(rig.input_contours(extra_rects))
+		if not region.is_empty():
+			DisplayServer.window_set_mouse_passthrough(region)
+			return
 	var wsz := DisplayServer.window_get_size()
 	var base_poly := rig.compute_passthrough_polygon(wsz, 8.0)
 	if extra_rects.is_empty():

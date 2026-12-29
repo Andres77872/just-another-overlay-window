@@ -4,6 +4,15 @@ extends HSplitContainer
 signal frame_saved_to_pet(rel_file: String, updated_tex: ImageTexture)
 signal variant_duplicated(node_idx: int, new_variant_name: String, new_rel_file: String, new_tex: ImageTexture)
 signal request_unpack_strips_to_native()
+signal frame_error(message: String)
+signal drafts_changed()
+
+const PixelDrafts := preload("res://scripts/studio/pixel_drafts.gd")
+const HISTORY_BUDGET := 32 * 1024 * 1024 # Limit raw pixel snapshots, keeping the last stroke.
+var drafts := PixelDrafts.new()
+var _disk_pixels := PackedByteArray()
+var _save_cell_btn: Button
+var _revert_btn: Button
 
 enum PixelTool { PENCIL, ERASER, BUCKET, EYEDROPPER }
 
@@ -25,6 +34,10 @@ var textures: Dictionary = {}
 var selected_node_idx := 0
 var selected_variant_name := ""
 var active_rel_file := ""
+
+var frame_spin: SpinBox
+var frame_label: Label
+var _cell_rect := Rect2i()
 
 var work_img: Image = null
 var work_tex: ImageTexture = null
@@ -55,19 +68,19 @@ var px_canvas: PixelCanvas
 var _tool_btns: Array[Button] = []
 
 func _init() -> void:
-	split_offset = 285
+	split_offset = 0
 	_build_ui()
 
 func bind_pet_context(pid: String, m: Dictionary, tex_map: Dictionary, node_idx: int = 0) -> void:
 	pet_id = pid
-	manifest = m
+	manifest = {} if PetPackIO.is_builtin_pet(pid) else m
 	textures = tex_map
 	selected_node_idx = clampi(node_idx, 0, maxi(0, (manifest.get("nodes", []) as Array).size() - 1))
 	_refresh_node_and_variant_lists()
 
 func _build_ui() -> void:
 	# LEFT TOOLS & PALETTE CARD
-	var left := StudioTheme.make_card(self, "Herramientas de Píxel y Paleta", StudioTheme.ACCENT_CYAN)
+	var left := StudioTheme.make_card(self, "Pixel and Color Palette Tools", StudioTheme.ACCENT_CYAN)
 	left.get_parent().custom_minimum_size = Vector2(275, 0)
 
 	node_opt = OptionButton.new()
@@ -84,8 +97,23 @@ func _build_ui() -> void:
 	)
 	left.add_child(variant_opt)
 
+	var frame_row := HBoxContainer.new()
+	left.add_child(frame_row)
+	frame_label = Label.new()
+	frame_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	frame_row.add_child(frame_label)
+	_add_btn(frame_row, "‹", func() -> void: frame_spin.value -= 1)
+	frame_spin = SpinBox.new()
+	frame_spin.min_value = 1
+	frame_spin.max_value = 1
+	frame_spin.step = 1
+	frame_spin.value_changed.connect(func(_value: float) -> void: _load_selected_variant_image(false))
+	frame_row.add_child(frame_spin)
+	_add_btn(frame_row, "›", func() -> void: frame_spin.value += 1)
+	frame_row.visible = false
+
 	unpack_banner_btn = Button.new()
-	unpack_banner_btn.text = "✂ Desglosar Tira en Frames Individuales"
+	unpack_banner_btn.text = "✂ Split Strip into Individual Frames"
 	unpack_banner_btn.visible = false
 	StudioTheme.style_button(unpack_banner_btn, "primary")
 	unpack_banner_btn.pressed.connect(func() -> void: request_unpack_strips_to_native.emit())
@@ -99,10 +127,10 @@ func _build_ui() -> void:
 	left.add_child(tgrid)
 
 	var tdefs := [
-		["✏ Lápiz", PixelTool.PENCIL],
-		["🧽 Borrador", PixelTool.ERASER],
-		["🪣 Relleno", PixelTool.BUCKET],
-		["💧 Gotero", PixelTool.EYEDROPPER]
+		["✏ Pencil", PixelTool.PENCIL],
+		["🧽 Eraser", PixelTool.ERASER],
+		["🪣 Fill", PixelTool.BUCKET],
+		["💧 Dropper", PixelTool.EYEDROPPER]
 	]
 	for td in tdefs:
 		var b := Button.new()
@@ -122,12 +150,12 @@ func _build_ui() -> void:
 	color_btn = ColorPickerButton.new()
 	color_btn.color = draw_color
 	color_btn.custom_minimum_size = Vector2(64, 30)
-	color_btn.tooltip_text = "Elegir color (clic derecho en el lienzo también toma color)"
+	color_btn.tooltip_text = "Choose color (right-click on canvas also selects color)"
 	color_btn.color_changed.connect(func(c: Color) -> void: draw_color = c)
 	crow.add_child(color_btn)
 
 	var bl := Label.new()
-	bl.text = "Grosor (px):"
+	bl.text = "Width (px):"
 	bl.add_theme_font_size_override("font_size", 11)
 	bl.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
 	crow.add_child(bl)
@@ -150,7 +178,7 @@ func _build_ui() -> void:
 
 	# 1px Nudge & Flip Controls
 	var nhdr := Label.new()
-	nhdr.text = "Alineación 1 px y Espejado:"
+	nhdr.text = "Alignment 1 px and Mirror:"
 	nhdr.add_theme_font_size_override("font_size", 11)
 	nhdr.add_theme_color_override("font_color", StudioTheme.ACCENT_AMBER)
 	left.add_child(nhdr)
@@ -170,30 +198,36 @@ func _build_ui() -> void:
 	var urow := HBoxContainer.new()
 	urow.add_theme_constant_override("separation", 6)
 	left.add_child(urow)
-	var bu := _add_btn(urow, "↶ Deshacer", undo_pixel_edit)
+	var bu := _add_btn(urow, "↶ Undo", undo_pixel_edit)
 	bu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var br := _add_btn(urow, "↷ Rehacer", redo_pixel_edit)
+	var br := _add_btn(urow, "↷ Redo", redo_pixel_edit)
 	br.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 	var spacer := Control.new()
 	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	left.add_child(spacer)
 
-	_add_btn(left, "⎘ Duplicar como Nueva Variante", duplicate_current_frame_as_variant)
+	_add_btn(left, "⎘ Duplicate as New Variant", duplicate_current_frame_as_variant)
 
-	var save_btn := _add_btn(left, "💾 Guardar Cambios en Fotograma", save_frame_changes)
-	save_btn.custom_minimum_size = Vector2(0, 36)
-	StudioTheme.style_button(save_btn, "primary")
+	var save_row := HBoxContainer.new()
+	left.add_child(save_row)
+	_save_cell_btn = _add_btn(save_row, "Save cell", save_frame_changes)
+	_save_cell_btn.custom_minimum_size = Vector2(0, 36)
+	_save_cell_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_save_cell_btn.tooltip_text = "Save only this cell. Ctrl+S saves the pet with all pending cells."
+	StudioTheme.style_button(_save_cell_btn, "primary")
+	_revert_btn = _add_btn(save_row, "Revert", _revert_cell)
+	_revert_btn.tooltip_text = "Restore the last saved drawing from this cell."
 
 	# RIGHT HIGH-ZOOM PIXEL CANVAS CARD
-	var right := StudioTheme.make_card(self, "Lienzo de Edición al Píxel", StudioTheme.ACCENT_AMBER)
+	var right := StudioTheme.make_card(self, "Pixel Editing Canvas", StudioTheme.ACCENT_AMBER)
 
 	var zbar := HBoxContainer.new()
 	zbar.add_theme_constant_override("separation", 10)
 	right.add_child(zbar)
 
 	onion_chk = CheckBox.new()
-	onion_chk.text = "Calcar variante de referencia:"
+	onion_chk.text = "Reference variant overlay:"
 	onion_chk.toggled.connect(func(on: bool) -> void:
 		show_onion_ref = on
 		px_canvas.queue_redraw()
@@ -203,8 +237,7 @@ func _build_ui() -> void:
 	onion_opt = OptionButton.new()
 	onion_opt.custom_minimum_size = Vector2(150, 0)
 	onion_opt.item_selected.connect(func(idx: int) -> void:
-		var rf := str(onion_opt.get_item_metadata(idx))
-		onion_ref_tex = textures.get(rf, null)
+		_update_onion_reference(idx)
 		px_canvas.queue_redraw()
 	)
 	zbar.add_child(onion_opt)
@@ -258,7 +291,7 @@ func _refresh_node_and_variant_lists() -> void:
 	node_opt.clear()
 	var nodes: Array = manifest.get("nodes", [])
 	for i in range(nodes.size()):
-		node_opt.add_item("Pieza: " + str(nodes[i]["id"]), i)
+		node_opt.add_item("Piece: " + str(nodes[i]["id"]), i)
 	if selected_node_idx >= 0 and selected_node_idx < nodes.size():
 		node_opt.select(selected_node_idx)
 	_refresh_variants_for_node()
@@ -266,6 +299,14 @@ func _refresh_node_and_variant_lists() -> void:
 func _refresh_variants_for_node() -> void:
 	variant_opt.clear()
 	onion_opt.clear()
+	frame_label.get_parent().visible = false
+	unpack_banner_btn.visible = false
+	work_img = null
+	work_tex = null
+	_disk_pixels.clear()
+	active_rel_file = ""
+	_update_draft_controls()
+	px_canvas.queue_redraw()
 	var nodes: Array = manifest.get("nodes", [])
 	if selected_node_idx < 0 or selected_node_idx >= nodes.size():
 		return
@@ -287,7 +328,7 @@ func _refresh_variants_for_node() -> void:
 		variant_opt.set_item_metadata(idx, str(vk))
 
 		onion_opt.add_item(str(vk), idx)
-		onion_opt.set_item_metadata(idx, str(vinfo.get("file", "")))
+		onion_opt.set_item_metadata(idx, str(vk))
 
 		if str(vk) == def_v:
 			sel = idx
@@ -299,14 +340,36 @@ func _refresh_variants_for_node() -> void:
 		variant_opt.select(sel)
 		selected_variant_name = str(variant_opt.get_item_metadata(sel))
 		onion_opt.select(maxi(0, sel - 1))
-		onion_ref_tex = textures.get(str(onion_opt.get_item_metadata(onion_opt.selected)), null)
 		_load_selected_variant_image()
 	else:
 		work_img = null
 		work_tex = null
 		px_canvas.queue_redraw()
 
-func _load_selected_variant_image() -> void:
+func _update_onion_reference(idx: int) -> void:
+	onion_ref_tex = null
+	if idx < 0 or idx >= onion_opt.item_count:
+		return
+	var vname := str(onion_opt.get_item_metadata(idx))
+	var info: Dictionary = manifest.nodes[selected_node_idx].variants[vname]
+	var texture: Texture2D = textures.get(info.file)
+	if texture == null:
+		return
+	var step := int(frame_spin.value) - 1
+	if vname == selected_variant_name:
+		step -= 1 # previous cell, including wraparound
+	var rect := PetSchema.SpriteSequence.region(info, Vector2i(texture.get_size()), posmod(step, PetSchema.SpriteSequence.count(info)))
+	var pending := drafts.get_cell(pet_id, info.file, rect)
+	if pending:
+		onion_ref_tex = ImageTexture.create_from_image(pending)
+		return
+	var reference := AtlasTexture.new()
+	reference.atlas = texture
+	reference.region = rect
+	onion_ref_tex = reference
+
+func _load_selected_variant_image(reset_step := true) -> void:
+	_painting = false
 	_undo_stack.clear()
 	_redo_stack.clear()
 	var nodes: Array = manifest.get("nodes", [])
@@ -315,17 +378,47 @@ func _load_selected_variant_image() -> void:
 	var vars: Dictionary = nodes[selected_node_idx].get("variants", {})
 	if not vars.has(selected_variant_name):
 		return
-	active_rel_file = str(vars[selected_variant_name].get("file", ""))
+	var info: Dictionary = vars[selected_variant_name]
+	active_rel_file = str(info.file)
 	var tex: Texture2D = textures.get(active_rel_file, null)
+	work_img = null
+	work_tex = null
 	if tex == null:
+		px_canvas.queue_redraw()
 		return
-	work_img = tex.get_image().duplicate()
+	var steps := PetSchema.SpriteSequence.count(info)
+	if reset_step:
+		frame_spin.set_value_no_signal(1)
+		frame_spin.max_value = steps
+		if steps > 1:
+			onion_opt.select(variant_opt.selected)
+	var step := int(frame_spin.value) - 1
+	frame_label.get_parent().visible = steps > 1
+	frame_label.text = "Step %d of %d" % [step + 1, steps]
+	frame_label.tooltip_text = "Index on sheet · %d" % PetSchema.SpriteSequence.index(info, step)
+	if info.has("durations_ms"):
+		frame_label.text += "  ·  %d ms" % int(info.durations_ms[step])
+	_cell_rect = PetSchema.SpriteSequence.region(info, Vector2i(tex.get_size()), step)
+	if not _cell_rect.has_area():
+		frame_error.emit("The variant has no valid-sized cells.")
+		return
+	_update_onion_reference(onion_opt.selected)
+	work_img = tex.get_image().get_region(_cell_rect)
 	if work_img.get_format() != Image.FORMAT_RGBA8:
 		work_img.convert(Image.FORMAT_RGBA8)
+	_disk_pixels = work_img.get_data()
+	var pending := drafts.get_cell(pet_id, active_rel_file, _cell_rect)
+	if pending:
+		# The previous visit is one reversible step. Keep the full stroke
+		# history only for the open cell, independent of the atlas size.
+		_undo_stack.append(_disk_pixels)
+		work_img = pending
 	work_tex = ImageTexture.create_from_image(work_img)
+	_update_draft_controls()
 
 	var max_dim := maxi(work_img.get_width(), work_img.get_height())
-	pixel_zoom = clampf(floor(520.0 / float(maxi(1, max_dim))), 3.0, 20.0)
+	if reset_step:
+		pixel_zoom = clampf(floor(520.0 / float(maxi(1, max_dim))), 3.0, 20.0)
 	zoom_slider.set_value_no_signal(pixel_zoom)
 	coords_lbl.text = "%d×%d px  ·  Zoom %d×" % [work_img.get_width(), work_img.get_height(), int(pixel_zoom)]
 	_update_canvas_min_size()
@@ -380,9 +473,32 @@ func _push_undo() -> void:
 	if work_img == null:
 		return
 	_undo_stack.append(work_img.get_data())
-	if _undo_stack.size() > 25:
+	if _undo_stack.size() > clampi(HISTORY_BUDGET / maxi(1, _disk_pixels.size()), 1, 25):
 		_undo_stack.pop_front()
 	_redo_stack.clear()
+
+func _update_draft_controls() -> void:
+	var pending := drafts.get_cell(pet_id, active_rel_file, _cell_rect) != null
+	_save_cell_btn.disabled = not pending
+	_revert_btn.disabled = not pending
+	_save_cell_btn.text = "Save cell ●" if pending else "Save cell"
+	drafts_changed.emit()
+
+func _revert_cell() -> void:
+	if work_img == null or _disk_pixels.is_empty():
+		return
+	_push_undo()
+	work_img = Image.create_from_data(_cell_rect.size.x, _cell_rect.size.y, false, Image.FORMAT_RGBA8, _disk_pixels)
+	_update_drawing()
+
+func _update_drawing() -> void:
+	var previous := drafts.get_cell(pet_id, active_rel_file, _cell_rect)
+	var pending := work_img if work_img.get_data() != _disk_pixels else null
+	drafts.set_cell(pet_id, active_rel_file, _cell_rect, pending)
+	if (pending == null) != (previous == null):
+		_update_draft_controls()
+	work_tex.update(work_img)
+	px_canvas.queue_redraw()
 
 func undo_pixel_edit() -> void:
 	if work_img == null or _undo_stack.is_empty():
@@ -390,8 +506,7 @@ func undo_pixel_edit() -> void:
 	_redo_stack.append(work_img.get_data())
 	var prev: PackedByteArray = _undo_stack.pop_back()
 	work_img = Image.create_from_data(work_img.get_width(), work_img.get_height(), false, Image.FORMAT_RGBA8, prev)
-	work_tex.update(work_img)
-	px_canvas.queue_redraw()
+	_update_drawing()
 
 func redo_pixel_edit() -> void:
 	if work_img == null or _redo_stack.is_empty():
@@ -399,8 +514,7 @@ func redo_pixel_edit() -> void:
 	_undo_stack.append(work_img.get_data())
 	var nxt: PackedByteArray = _redo_stack.pop_back()
 	work_img = Image.create_from_data(work_img.get_width(), work_img.get_height(), false, Image.FORMAT_RGBA8, nxt)
-	work_tex.update(work_img)
-	px_canvas.queue_redraw()
+	_update_drawing()
 
 func paint_at_pixel(px: Vector2i, push_history: bool = true) -> void:
 	if work_img == null or not _in_bounds(px):
@@ -427,8 +541,7 @@ func paint_at_pixel(px: Vector2i, push_history: bool = true) -> void:
 				if _in_bounds(tp):
 					work_img.set_pixelv(tp, col)
 
-	work_tex.update(work_img)
-	px_canvas.queue_redraw()
+	_update_drawing()
 
 func _flood_fill(start: Vector2i, fill_col: Color) -> void:
 	var target := work_img.get_pixelv(start)
@@ -476,36 +589,47 @@ func nudge_pixels(delta_px: Vector2i) -> void:
 			if sx >= 0 and sx < w:
 				shifted.set_pixel(x, y, work_img.get_pixel(sx, sy))
 	work_img = shifted
-	work_tex = ImageTexture.create_from_image(work_img)
-	px_canvas.queue_redraw()
+	_update_drawing()
 
 func flip_horizontal() -> void:
 	if work_img == null:
 		return
 	_push_undo()
 	work_img.flip_x()
-	work_tex.update(work_img)
-	px_canvas.queue_redraw()
+	_update_drawing()
 
 func flip_vertical() -> void:
 	if work_img == null:
 		return
 	_push_undo()
 	work_img.flip_y()
-	work_tex.update(work_img)
-	px_canvas.queue_redraw()
+	_update_drawing()
 
 func save_frame_changes() -> void:
 	if work_img == null or pet_id.is_empty() or active_rel_file.is_empty():
 		return
-	var abs_out := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pet_id)).path_join(active_rel_file)
-	DirAccess.make_dir_recursive_absolute(abs_out.get_base_dir())
-	if work_img.save_png(abs_out) == OK:
-		var fresh_tex := ImageTexture.create_from_image(work_img.duplicate())
-		textures[active_rel_file] = fresh_tex
-		frame_saved_to_pet.emit(active_rel_file, fresh_tex)
+	if not _save_cells(active_rel_file, _cell_rect):
+		return
+	frame_saved_to_pet.emit(active_rel_file, textures[active_rel_file])
+
+func save_pending_frames() -> bool:
+	return _save_cells("", Rect2i())
+
+func _save_cells(file: String, rect: Rect2i) -> bool:
+	var problem := drafts.save(pet_id, textures, file, rect)
+	if not problem.is_empty():
+		frame_error.emit(problem)
+		return false
+	if work_img:
+		_disk_pixels = work_img.get_data()
+	_update_draft_controls()
+	_update_onion_reference(onion_opt.selected)
+	return true
 
 func duplicate_current_frame_as_variant() -> void:
+	if PetPackIO.is_builtin_pet(pet_id):
+		frame_error.emit(PetPackIO.BUILTIN_READ_ONLY)
+		return
 	if work_img == null or pet_id.is_empty():
 		return
 	var new_vname := "%s_edit%d" % [PetSchema.sanitize_slug(selected_variant_name), Time.get_ticks_msec() % 1000]

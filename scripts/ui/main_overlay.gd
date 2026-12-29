@@ -6,14 +6,23 @@ const PetStudioWindowScript := preload("res://scripts/ui/pet_studio_window.gd")
 
 var metrics: MetricsClient
 var x11_bridge: X11WindowBridge
-var rig: CharacterRigRuntime
+var rig: PetRigBase
 var behavior: BehaviorEngine
+var mcp_service: StudioMcpService
 
 var active_pet_id := "crt_bot_09"
 var show_hud_pill := true
-var manual_release_on_type := false
+var manual_release_on_type := false:
+	set(on):
+		manual_release_on_type = on
+		# Studio, the menu and local automation edit the same preference.
+		# Changing the policy must also affect an already pinned selection.
+		if behavior and behavior.manual_mode in ["locked","until_typing"]:
+			behavior.manual_mode = "until_typing" if on else "locked"
+var _without_accessories := {}
 var user_scale_mul := 1.0
 var _pet_manifest_base_scale := 1.0
+var _mcp_prefs: Dictionary = {}
 
 # Overlay UI layer
 var ui_layer: CanvasLayer
@@ -25,12 +34,15 @@ var kpm_badge_style: StyleBoxFlat
 var kpm_badge_lbl: Label
 var lock_badge_btn: Button
 var mode_dot: Label
+var _key_pulse_until := 0
 var studio_btn: Button
 var menu_btn: Button
 var ghost_unlock_btn: Button
 var context_menu: PopupMenu
 var pets_submenu: PopupMenu
 var anims_submenu: PopupMenu
+var _motion_groups: Dictionary = {}
+var _motion_ids: Dictionary = {}
 var scale_submenu: PopupMenu
 
 var studio_window: Window = null
@@ -47,7 +59,13 @@ func _ready() -> void:
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_ALWAYS_ON_TOP, true)
 
 	PetPackIO.migrate_legacy_user_dir_if_needed()
+	# Start the input helper while the library and first rig load. The
+	# opening frame should already be able to receive external keystrokes.
+	metrics = MetricsClient.new()
+	metrics.name = "MetricsClient"
+	add_child(metrics)
 	BuiltinPetsGenerator.ensure_builtin_pets()
+	behavior = BehaviorEngine.new()
 	_load_preferences()
 
 	x11_bridge = X11WindowBridge.new()
@@ -58,17 +76,21 @@ func _ready() -> void:
 	rig.name = "CharacterRig"
 	add_child(rig)
 
-	behavior = BehaviorEngine.new()
 	behavior.name = "BehaviorEngine"
+	behavior.use_desktop_daily_limits()
+	behavior.track_desktop_input()
 	add_child(behavior)
 
-	metrics = MetricsClient.new()
-	metrics.name = "MetricsClient"
-	add_child(metrics)
+	mcp_service = StudioMcpService.new()
+	mcp_service.name = "StudioMcpService"
+	add_child(mcp_service)
+	mcp_service.setup(self, _mcp_prefs)
 
 	_build_overlay_ui()
 	_connect_signals()
-	load_and_activate_pet(active_pet_id)
+	if not load_and_activate_pet(active_pet_id):
+		load_and_activate_pet("crt_bot_09")
+	metrics.connect_started_helper()
 	_refresh_hud(metrics.get_snapshot())
 
 	# Launch Pet Studio automatically if invoked with --studio
@@ -78,8 +100,9 @@ func _ready() -> void:
 			break
 
 func _connect_signals() -> void:
-	metrics.key_pressed.connect(func(_held: int, snap: Dictionary) -> void:
-		behavior.on_key_press(snap)
+	metrics.key_pressed.connect(func(held: int, snap: Dictionary) -> void:
+		_key_pulse_until = Time.get_ticks_msec() + 260
+		behavior.on_key_press(snap, held)
 	)
 	metrics.mouse_clicked.connect(func(btn: String, snap: Dictionary) -> void:
 		behavior.on_mouse_click(btn, snap)
@@ -98,6 +121,7 @@ func _connect_signals() -> void:
 	x11_bridge.drag_state_changed.connect(func(dragging: bool) -> void:
 		behavior.on_drag_changed(dragging)
 	)
+	x11_bridge.pointer_drag_velocity.connect(behavior.on_drag_velocity)
 	x11_bridge.window_drag_velocity.connect(func(vel: Vector2) -> void:
 		rig.notify_window_drag(vel)
 	)
@@ -109,7 +133,8 @@ func _connect_signals() -> void:
 		_refresh_kpm_text_only()
 	)
 	behavior.target_fps_changed.connect(func(fps: int) -> void:
-		Engine.max_fps = 60 if (studio_window != null and is_instance_valid(studio_window)) else fps
+		var keep_60 := (studio_window != null and is_instance_valid(studio_window)) or (mcp_service != null and mcp_service.is_fps_lease_active())
+		Engine.max_fps = 60 if keep_60 else fps
 	)
 
 func _build_overlay_ui() -> void:
@@ -125,12 +150,14 @@ func _build_overlay_ui() -> void:
 	lock_badge_btn.visible = false
 	lock_badge_btn.focus_mode = Control.FOCUS_NONE
 	lock_badge_btn.position = Vector2(90, 246)
-	lock_badge_btn.custom_minimum_size = Vector2(140, 24)
+	lock_badge_btn.custom_minimum_size = Vector2(160, 24)
+	lock_badge_btn.clip_text = true
+	lock_badge_btn.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	lock_badge_btn.add_theme_font_size_override("font_size", 11)
 	lock_badge_btn.add_theme_stylebox_override("normal", StudioTheme.make_box(Color(0.24, 0.16, 0.04, 0.92), StudioTheme.ACCENT_AMBER, 12, 1, Vector2(10, 2)))
 	lock_badge_btn.add_theme_stylebox_override("hover", StudioTheme.make_box(Color(0.36, 0.24, 0.06, 0.96), Color("#fde68a"), 12, 1, Vector2(10, 2)))
 	lock_badge_btn.add_theme_color_override("font_color", Color("#fef3c7"))
-	lock_badge_btn.tooltip_text = "Animación fijada manualmente. Haz clic para volver al modo reactivo automático."
+	lock_badge_btn.tooltip_text = "Animation manually set. Click to return to automatic reactive mode."
 	lock_badge_btn.pressed.connect(func() -> void:
 		behavior.clear_manual_override()
 		_refresh_kpm_text_only()
@@ -140,15 +167,15 @@ func _build_overlay_ui() -> void:
 	# High-contrast dark-glass HUD pill under the pet
 	hud_panel = PanelContainer.new()
 	hud_panel.theme = shared_theme
-	hud_panel.position = Vector2(16, 274)
-	hud_panel.custom_minimum_size = Vector2(288, 36)
-	hud_style = StudioTheme.make_box(Color(0.05, 0.08, 0.14, 0.92), Color(0.22, 0.74, 0.97, 0.62), 18, 1, Vector2(11, 4))
+	hud_panel.position = Vector2(8, 276)
+	hud_panel.custom_minimum_size = Vector2(304, 36)
+	hud_style = StudioTheme.make_box(Color(0.05, 0.08, 0.14, 0.92), Color(0.22, 0.74, 0.97, 0.62), 18, 1, Vector2(9, 4))
 	hud_panel.add_theme_stylebox_override("panel", hud_style)
 	hud_panel.visible = show_hud_pill
 	ui_layer.add_child(hud_panel)
 
 	var hbox := HBoxContainer.new()
-	hbox.add_theme_constant_override("separation", 6)
+	hbox.add_theme_constant_override("separation", 4)
 	hud_panel.add_child(hbox)
 
 	mode_dot = Label.new()
@@ -158,9 +185,10 @@ func _build_overlay_ui() -> void:
 
 	hud_label = Label.new()
 	hud_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hud_label.clip_text = true
 	hud_label.add_theme_font_size_override("font_size", 12)
 	hud_label.add_theme_color_override("font_color", StudioTheme.TEXT_PRIMARY)
-	hud_label.text = "0 teclas · 0 clics"
+	hud_label.text = "0 keys · 0 clicks"
 	hbox.add_child(hud_label)
 
 	kpm_badge_panel = PanelContainer.new()
@@ -177,16 +205,16 @@ func _build_overlay_ui() -> void:
 	studio_btn = Button.new()
 	studio_btn.text = "Studio"
 	studio_btn.focus_mode = Control.FOCUS_NONE
-	studio_btn.tooltip_text = "Abrir Pet Studio (Crear, editar, visualizar e importar paquetes .petpack)"
+	studio_btn.tooltip_text = "Open Pet Studio (create, edit, view, and import .petpack packages)"
 	studio_btn.add_theme_font_size_override("font_size", 11)
 	StudioTheme.style_button(studio_btn, "primary")
-	studio_btn.pressed.connect(open_pet_studio)
+	studio_btn.pressed.connect(func() -> void: open_pet_studio(false))
 	hbox.add_child(studio_btn)
 
 	menu_btn = Button.new()
 	menu_btn.text = "☰"
 	menu_btn.focus_mode = Control.FOCUS_NONE
-	menu_btn.tooltip_text = "Menú de mascota, animaciones, escala y modo fantasma"
+	menu_btn.tooltip_text = "Pet menu, animations, scale, and ghost mode"
 	menu_btn.add_theme_font_size_override("font_size", 13)
 	StudioTheme.style_button(menu_btn, "ghost")
 	menu_btn.pressed.connect(_open_context_menu_near_window)
@@ -195,13 +223,16 @@ func _build_overlay_ui() -> void:
 	# Crisp corner button visible ONLY in Ghost Mode so user can unlock with 1 click
 	ghost_unlock_btn = Button.new()
 	ghost_unlock_btn.theme = shared_theme
-	ghost_unlock_btn.text = "👻 Salir"
+	ghost_unlock_btn.text = "👻 Exit"
 	ghost_unlock_btn.position = Vector2(246, 8)
 	ghost_unlock_btn.size = Vector2(66, 28)
 	ghost_unlock_btn.visible = false
 	ghost_unlock_btn.focus_mode = Control.FOCUS_NONE
+	# The first click can change X11 focus before the release reaches the
+	# button. Unlock on the press, while it still owns the input region.
+	ghost_unlock_btn.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
 	ghost_unlock_btn.add_theme_font_size_override("font_size", 11)
-	ghost_unlock_btn.tooltip_text = "Salir de Modo Fantasma (volver a mascota interactiva)"
+	ghost_unlock_btn.tooltip_text = "Exit Ghost Mode (return to interactive pet)"
 	ghost_unlock_btn.add_theme_stylebox_override("normal", StudioTheme.make_box(Color(0.06, 0.10, 0.18, 0.88), StudioTheme.ACCENT_CYAN, 14, 1, Vector2(8, 3)))
 	ghost_unlock_btn.add_theme_stylebox_override("hover", StudioTheme.make_box(StudioTheme.BTN_PRIMARY_HOVER, Color.WHITE, 14, 1, Vector2(8, 3)))
 	ghost_unlock_btn.pressed.connect(func() -> void:
@@ -236,37 +267,94 @@ func _build_overlay_ui() -> void:
 	scale_submenu.id_pressed.connect(_on_scale_submenu_id)
 
 func load_and_activate_pet(pet_id: String) -> bool:
-	var data := PetPackIO.load_pet(pet_id)
+	var data := PetPackIO.load_pet(pet_id, true)
 	if data.is_empty():
 		var installed := PetPackIO.list_installed_pets()
 		if installed.is_empty():
 			return false
-		data = PetPackIO.load_pet(str(installed[0]["id"]))
+		data = PetPackIO.load_pet(str(installed[0]["id"]), true)
 		if data.is_empty():
 			return false
 
-	active_pet_id = str(data["manifest"]["id"])
-	var csize: Array = data["manifest"].get("canvas_size", [320, 320])
-	var target_sz := Vector2i(int(csize[0]), int(csize[1]))
-	if DisplayServer.window_get_size() != target_sz:
-		DisplayServer.window_set_size(target_sz)
-	hud_panel.position = Vector2(maxf(8.0, (target_sz.x - 288.0) * 0.5), float(target_sz.y - 44))
-	lock_badge_btn.position = Vector2(maxf(8.0, (target_sz.x - 160.0) * 0.5), float(target_sz.y - 72))
-	ghost_unlock_btn.position = Vector2(float(target_sz.x - 74), 8.0)
+	var want_3d := str(data.manifest.rig_mode) == "3d"
+	var next := rig
+	if next == null or next.is_3d_rig() != want_3d:
+		next = CharacterRig3DRuntime.new() if want_3d else CharacterRigRuntime.new()
+		add_child(next)
+	if want_3d:
+		var problem := (next as CharacterRig3DRuntime).try_build_3d(data.manifest, data.models_3d)
+		if not problem.is_empty():
+			if next != rig:
+				next.free()
+			push_warning(problem)
+			return false
+	else:
+		(next as CharacterRigRuntime).build_from_pack(data)
+	if next != rig:
+		if rig != null:
+			remove_child(rig)
+			rig.queue_free()
+		rig = next
+		rig.name = "CharacterRig"
+		move_child(rig, 1)
 
+	active_pet_id = str(data.manifest.id)
+	if rig is CharacterRigRuntime and rig.has_accessories():
+		rig.set_accessories_visible(not _without_accessories.has(active_pet_id))
 	_pet_manifest_base_scale = float(data["manifest"].get("base_scale", 1.0))
-	rig.build_from_manifest(data["manifest"], data["textures"])
 	_apply_user_scale()
-	behavior.bind_rig(rig)
+	behavior.bind_rig(rig, metrics.get_snapshot())
 	behavior.clear_manual_override()
 	_save_preferences()
 	_update_passthrough_now()
 	return true
 
+func delete_custom_pet(pet_id: String) -> Dictionary:
+	var result := PetPackIO.delete_pet(pet_id)
+	if not result.ok:
+		return result
+	if active_pet_id == pet_id:
+		load_and_activate_pet("crt_bot_09")
+	if is_instance_valid(studio_window) and not studio_window.is_queued_for_deletion():
+		studio_window.on_pet_deleted(pet_id, active_pet_id)
+	result.active_pet_id = active_pet_id
+	return result
+
 func _apply_user_scale() -> void:
-	if rig != null and rig.rig_root != null:
-		var s := _pet_manifest_base_scale * clampf(user_scale_mul, 0.5, 2.0)
-		rig.rig_root.scale = Vector2(s, s)
+	if rig == null or rig.rig_root == null:
+		return
+	var factor := clampf(user_scale_mul, 0.5, 2.0)
+	var canvas: Array = rig.manifest.canvas_size
+	# Keep the controls the same physical size on both kinds of canvas.
+	var size := Vector2i(ceili(canvas[0] * factor), ceili(canvas[1] * factor))
+	size.x = maxi(320, size.x)
+	size.y += maxi(0, ceili(44.0 * (1.0 - factor)))
+	var padding := Vector2((size.x - canvas[0] * factor) * .5, 0)
+	if rig is CharacterRig3DRuntime:
+		rig.apply_display_scale(_pet_manifest_base_scale)
+		rig.layout_desktop(factor, padding)
+	else:
+		rig.apply_display_scale(_pet_manifest_base_scale * factor)
+		var origin: Array = rig.manifest.root_offset
+		rig.rig_root.position = Vector2(origin[0], origin[1]) * factor + padding
+	_layout_overlay(size)
+
+func _layout_overlay(size: Vector2i) -> void:
+	var previous := DisplayServer.window_get_size()
+	if previous != size:
+		var pos := DisplayServer.window_get_position()
+		var area := DisplayServer.screen_get_usable_rect(DisplayServer.window_get_current_screen())
+		# Preserve the distance to the nearest screen edges when resizing.
+		if pos.x + previous.x / 2 > area.get_center().x:
+			pos.x += previous.x - size.x
+		if pos.y + previous.y / 2 > area.get_center().y:
+			pos.y += previous.y - size.y
+		get_window().size = size
+		DisplayServer.window_set_position(pos.clamp(area.position, (area.end - size).max(area.position)))
+	hud_panel.position = Vector2(maxf(8.0, (size.x - hud_panel.custom_minimum_size.x) * 0.5), size.y - 44)
+	lock_badge_btn.position = Vector2(maxf(8.0, (size.x - 160.0) * 0.5), size.y - 72)
+	ghost_unlock_btn.position = Vector2(size.x - 74, 8)
+	x11_bridge.update_unlock_region(ghost_unlock_btn.get_global_rect())
 
 func _process(delta: float) -> void:
 	_silhouette_timer += delta
@@ -305,11 +393,12 @@ func _unhandled_input(event: InputEvent) -> void:
 					behavior.on_pet_clicked(mb.position, "double_left", metrics.get_snapshot())
 			else:
 				var was_dragging := x11_bridge.is_dragging
+				var began_on_pet := _press_started_on_pet
 				_press_started_on_pet = false
 				if was_dragging:
 					x11_bridge.end_drag()
 					_update_passthrough_now()
-				elif DisplayServer.mouse_get_position().distance_to(Vector2(_press_start_mouse)) < 5.0:
+				elif began_on_pet and DisplayServer.mouse_get_position().distance_to(Vector2(_press_start_mouse)) < 5.0:
 					behavior.on_pet_clicked(mb.position, "left", metrics.get_snapshot())
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
@@ -324,7 +413,12 @@ func _refresh_hud(snap: Dictionary) -> void:
 	var k_today := int(snap.get("keys_today", 0))
 	var c_today := int(snap.get("clicks_today", 0))
 	var kpm := int(round(behavior.current_kpm))
-	hud_label.text = "%d teclas · %d clics" % [k_today, c_today]
+	var counts := "%d keys · %d clicks" % [k_today, c_today]
+	hud_label.tooltip_text = counts
+	hud_label.text = "%s keys · %s clicks" % [_short_count(k_today), _short_count(c_today)]
+	var font_size := 12 if hud_label.text.length() <= 17 else (11 if hud_label.text.length() <= 20 else 10)
+	if hud_label.get_theme_font_size("font_size") != font_size:
+		hud_label.add_theme_font_size_override("font_size", font_size)
 	kpm_badge_lbl.text = "%d KPM" % kpm
 
 	var is_flow := kpm >= 55
@@ -337,25 +431,31 @@ func _refresh_hud(snap: Dictionary) -> void:
 		var show_lock := (behavior.manual_mode != "none" and not behavior.manual_clip.is_empty() and not x11_bridge.ghost_mode)
 		lock_badge_btn.visible = show_lock
 		if show_lock:
-			lock_badge_btn.text = "🔒 %s  ✕" % behavior.manual_clip
+			var name_text := behavior.manual_clip.capitalize()
+			lock_badge_btn.text = "🔒 %s  ✕" % name_text
+			lock_badge_btn.tooltip_text = "%s · Click to resume automatic reactions." % name_text
 
-	var bmode := str(snap.get("backend", metrics.backend_mode))
-	if bmode == "evdev_global":
-		mode_dot.modulate = StudioTheme.ACCENT_EMERALD
-		hud_panel.tooltip_text = "Captura Global Linux activa (evdev 100% offline, sin registro de teclas)"
-	elif bmode == "xwayland_xi2":
-		mode_dot.modulate = StudioTheme.ACCENT_AMBER
-		hud_panel.tooltip_text = "Modo XWayland activo (sin sudo). Para captura global Wayland: sudo ./native/install_service.sh"
-	else:
-		mode_dot.modulate = StudioTheme.TEXT_MUTED
-		hud_panel.tooltip_text = "Estado del contador: " + bmode
+	var ready := metrics.backend_mode in ["evdev_global", "xwayland_xi2"]
+	var color := StudioTheme.ACCENT_EMERALD if ready else StudioTheme.ACCENT_AMBER
+	mode_dot.modulate = StudioTheme.ACCENT_CYAN if Time.get_ticks_msec() < _key_pulse_until else color
+	hud_panel.tooltip_text = metrics.source_name() + "\n" + metrics.source_hint()
+	mode_dot.tooltip_text = hud_panel.tooltip_text
+
+func _short_count(value: int) -> String:
+	if value >= 1000000:
+		return "%.1fM" % (value / 1000000.0)
+	if value >= 10000:
+		return "%dk" % floori(value / 1000.0)
+	if value >= 1000:
+		return "%.1fk" % (value / 1000.0)
+	return str(value)
 
 func _refresh_kpm_text_only() -> void:
 	if hud_panel != null:
 		_refresh_hud(metrics.get_snapshot())
 
 func set_ghost_mode(enabled: bool, pure_100: bool = false) -> void:
-	x11_bridge.set_ghost_state(enabled, pure_100)
+	x11_bridge.set_ghost_state(enabled, pure_100, ghost_unlock_btn.get_global_rect())
 	rig.modulate.a = 0.68 if enabled else 1.0
 	hud_panel.visible = show_hud_pill and (not enabled)
 	if lock_badge_btn != null and enabled:
@@ -380,38 +480,32 @@ func _rebuild_context_menus() -> void:
 	scale_submenu.clear()
 
 	# Populate installed pets
-	var pets := PetPackIO.list_installed_pets()
-	for i in range(pets.size()):
-		var pm: Dictionary = pets[i]
+	var group := ""
+	for pm in PetPackIO.list_installed_pets():
+		if group != pm.origin:
+			group = pm.origin
+			pets_submenu.add_separator("Built-in" if group == "builtin" else "Custom")
+		var i := pets_submenu.item_count
 		pets_submenu.add_radio_check_item(str(pm["name"]), i)
 		pets_submenu.set_item_metadata(i, str(pm["id"]))
 		pets_submenu.set_item_checked(i, str(pm["id"]) == active_pet_id)
 	pets_submenu.add_separator()
-	pets_submenu.add_item("📂 Abrir carpeta de mascotas...", OPEN_PETS_DIR_SUBMENU_ID)
+	pets_submenu.add_item("📂 Open Pets Folder...", OPEN_PETS_DIR_SUBMENU_ID)
 
 	# Populate animations of active pet (with tags hint if present)
-	anims_submenu.add_radio_check_item("Automático (Reactivo)", 0)
+	anims_submenu.add_radio_check_item("Automatic (Reactive)", 0)
 	anims_submenu.set_item_metadata(0, "")
 	anims_submenu.set_item_checked(0, behavior.manual_mode == "none")
-	anims_submenu.add_check_item("Liberar bloqueo al volver a escribir", 1)
+	anims_submenu.add_check_item("Unlock when typing resumes", 1)
 	anims_submenu.set_item_checked(1, manual_release_on_type)
 	anims_submenu.add_separator()
 
-	var clips := rig.get_clip_names()
-	for i in range(clips.size()):
-		var cid := 10 + i
-		var cname := clips[i]
-		var tags := rig.get_clip_tags(cname)
-		var label := "%s  [%s]" % [cname, ", ".join(PackedStringArray(tags))] if not tags.is_empty() else cname
-		anims_submenu.add_radio_check_item(label, cid)
-		anims_submenu.set_item_metadata(anims_submenu.get_item_index(cid), cname)
-		anims_submenu.set_item_checked(anims_submenu.get_item_index(cid), behavior.manual_mode != "none" and behavior.manual_clip == cname)
+	_add_motion_choices()
 
 	# Scale submenu
-	var scales := [[75, 0.75], [100, 1.0], [125, 1.25], [150, 1.5]]
-	for i in range(scales.size()):
-		var pct: int = int(scales[i][0])
-		var mul: float = float(scales[i][1])
+	for i in StudioSettingsTab.SCALE_STEPS.size():
+		var pct: int = StudioSettingsTab.SCALE_STEPS[i]
+		var mul := pct / 100.0
 		scale_submenu.add_radio_check_item("%d%%" % pct, pct)
 		scale_submenu.set_item_metadata(i, mul)
 		scale_submenu.set_item_checked(i, absf(user_scale_mul - mul) < 0.05)
@@ -420,34 +514,93 @@ func _rebuild_context_menus() -> void:
 	context_menu.add_item("✦ %s  (%s)" % [pet_title, behavior._current_posture_clip], 100)
 	context_menu.set_item_disabled(context_menu.get_item_index(100), true)
 	context_menu.add_separator()
-	context_menu.add_submenu_node_item("Cambiar mascota", pets_submenu, 1)
-	context_menu.add_submenu_node_item("Elegir animación", anims_submenu, 2)
-	context_menu.add_submenu_node_item("Tamaño en pantalla", scale_submenu, 3)
+	context_menu.add_submenu_node_item("Change pet", pets_submenu, 1)
+	context_menu.add_submenu_node_item("Select animation", anims_submenu, 2)
+	context_menu.add_submenu_node_item("Screen size", scale_submenu, 3)
+	if rig is CharacterRigRuntime and rig.has_accessories():
+		context_menu.add_check_item("Show accessories", 23)
+		context_menu.set_item_checked(context_menu.get_item_index(23),not _without_accessories.has(active_pet_id))
 	context_menu.add_separator()
-	context_menu.add_item("Abrir Pet Studio (Editor / Multi-Grid / .petpack)...", 10)
-	context_menu.add_item("Abrir carpeta de mascotas...", 11)
+	context_menu.add_item("Open Pet Studio (Editor / Multi-Grid / .petpack)...", 10)
+	var mcp_state_txt := "🟢 Active" if (mcp_service != null and mcp_service.enabled) else "Disabled"
+	context_menu.add_item("⚙ Settings and Studio MCP (%s)..." % mcp_state_txt, 12)
+	context_menu.add_item("Open Pets Folder...", 11)
 	context_menu.add_separator()
-	context_menu.add_check_item("Mostrar barra de métricas", 20)
+	context_menu.add_check_item("Show metrics bar", 20)
 	context_menu.set_item_checked(context_menu.get_item_index(20), show_hud_pill)
-	context_menu.add_check_item("Modo Fantasma (clic a través con botón 👻)", 21)
+	context_menu.add_check_item("Ghost Mode (click through except for 👻)", 21)
 	context_menu.set_item_checked(context_menu.get_item_index(21), x11_bridge.ghost_mode and not x11_bridge.pure_ghost_mode)
-	context_menu.add_item("Modo Fantasma 100% Total (control desde Studio)", 22)
+	context_menu.add_item("Full Ghost Mode (exit in Studio)", 22)
 	context_menu.add_separator()
 	var snap := metrics.get_snapshot()
-	context_menu.add_item("Hoy: %d teclas · %d clics  (Histórico: %d)" % [
+	context_menu.add_item("Today: %d keystrokes · %d clicks  (All-time keystrokes: %d)" % [
 		int(snap["keys_today"]), int(snap["clicks_today"]), int(snap["keys_lifetime"])
 	], 30)
 	context_menu.set_item_disabled(context_menu.get_item_index(30), true)
-	context_menu.add_item("Reiniciar contadores de esta sesión", 31)
+	context_menu.add_item("Reset counters for this session", 31)
 	context_menu.add_separator()
-	context_menu.add_item("Cerrar Overlay", 99)
+	context_menu.add_item("Close Overlay", 99)
+
+func _sprite_group(tags: Array) -> String:
+	if "break" in tags or "sleep" in tags:
+		return "Breaks"
+	if "drag" in tags or "travel" in tags or "jump" in tags or "landing" in tags or "flight" in tags:
+		return "Movement"
+	if "idle" in tags or "awake" in tags or "work" in tags:
+		return "Desktop"
+	if "gesture" in tags or "question" in tags or "party" in tags:
+		return "Gestures"
+	return "Effects"
+
+func _add_motion_choices() -> void:
+	_motion_ids.clear()
+	for group in _motion_groups.values():
+		group.clear()
+	var clips := rig.get_clip_names()
+	var organized := rig is CharacterRig3DRuntime and clips.size() > 20
+	var grouped_sprites := rig is CharacterRigRuntime and clips.size() > 20
+	var groups := {}
+	for i in clips.size():
+		var cid := 10 + i
+		var cname := clips[i]
+		_motion_ids[cid] = cname
+		var menu := anims_submenu
+		var tags := rig.get_clip_tags(cname)
+		var label := "%s  [%s]" % [cname, ", ".join(PackedStringArray(tags))] if not tags.is_empty() else cname
+		if organized or grouped_sprites:
+			var group := _sprite_group(tags) if grouped_sprites else "Custom"
+			var source := str(rig.manifest.clips.get(cname, {}).get("source", ""))
+			var preset: Dictionary = rig.motion_library.get(cname, {}) if organized else {}
+			if grouped_sprites:
+				label = cname.capitalize()
+			elif source in ["vrma", "embedded"]:
+				group = "Imported"
+			if source in ["auto", "builtin_humanoid"] and not preset.is_empty():
+				group = preset.family
+				label = preset.title
+			if not _motion_groups.has(group):
+				var popup := PopupMenu.new()
+				popup.name = "MotionGroup" + str(_motion_groups.size())
+				popup.theme = anims_submenu.theme
+				popup.id_pressed.connect(_on_anim_submenu_id)
+				anims_submenu.add_child(popup)
+				_motion_groups[group] = popup
+			menu = _motion_groups[group]
+			groups[group] = menu
+		menu.add_radio_check_item(label, cid)
+		var idx := menu.get_item_index(cid)
+		menu.set_item_metadata(idx, cname)
+		menu.set_item_checked(idx, behavior.manual_mode != "none" and behavior.manual_clip == cname)
+	for group in ["Desktop", "Gestures", "Movement", "Breaks", "Effects", "Face", "Voice", "Custom", "Imported"]:
+		if groups.has(group):
+			anims_submenu.add_submenu_item("%s   ·   %d" % [group, groups[group].item_count], groups[group].name)
 
 func _on_pet_submenu_id(id: int) -> void:
 	if id == OPEN_PETS_DIR_SUBMENU_ID:
 		open_pets_folder()
 		return
 	var idx := pets_submenu.get_item_index(id)
-	if idx >= 0:
+	if idx >= 0 and not pets_submenu.is_item_separator(idx):
 		var pid := str(pets_submenu.get_item_metadata(idx))
 		load_and_activate_pet(pid)
 
@@ -456,13 +609,10 @@ func _on_anim_submenu_id(id: int) -> void:
 		behavior.clear_manual_override()
 	elif id == 1:
 		manual_release_on_type = not manual_release_on_type
-		if behavior.manual_mode != "none":
-			behavior.set_manual_override(behavior.manual_clip, "until_activity" if manual_release_on_type else "locked")
 		_save_preferences()
-	elif id >= 10:
-		var idx := anims_submenu.get_item_index(id)
-		var cname := str(anims_submenu.get_item_metadata(idx))
-		var mode := "until_activity" if manual_release_on_type else "locked"
+	elif _motion_ids.has(id):
+		var cname := str(_motion_ids[id])
+		var mode := "until_typing" if manual_release_on_type else "locked"
 		behavior.set_manual_override(cname, mode)
 	_refresh_kpm_text_only()
 
@@ -477,9 +627,11 @@ func _on_scale_submenu_id(id: int) -> void:
 func _on_context_menu_id(id: int) -> void:
 	match id:
 		10:
-			open_pet_studio()
+			open_pet_studio(false)
 		11:
 			open_pets_folder()
+		12:
+			open_pet_studio(true)
 		20:
 			show_hud_pill = not show_hud_pill
 			hud_panel.visible = show_hud_pill and not x11_bridge.ghost_mode
@@ -490,6 +642,13 @@ func _on_context_menu_id(id: int) -> void:
 		22:
 			open_pet_studio()
 			set_ghost_mode(true, true)
+		23:
+			if rig is CharacterRigRuntime and rig.has_accessories():
+				if not _without_accessories.erase(active_pet_id):
+					_without_accessories[active_pet_id] = true
+				rig.set_accessories_visible(not _without_accessories.has(active_pet_id))
+				_update_passthrough_now()
+				_save_preferences()
 		31:
 			metrics.reset_session_counters()
 		99:
@@ -499,14 +658,18 @@ func _on_context_menu_id(id: int) -> void:
 func open_pets_folder(dry_run: bool = false) -> Dictionary:
 	return PetPackIO.open_pets_folder("", dry_run)
 
-func open_pet_studio() -> void:
-	if studio_window != null and is_instance_valid(studio_window):
+func open_pet_studio(open_settings: bool = false) -> void:
+	if studio_window != null and is_instance_valid(studio_window) and not studio_window.is_queued_for_deletion():
+		if open_settings:
+			studio_window.switch_workspace_mode(PetStudioWindow.WorkspaceMode.SETTINGS)
 		studio_window.grab_focus()
 		return
 	Engine.max_fps = 60
 	studio_window = PetStudioWindowScript.new()
 	add_child(studio_window)
 	studio_window.setup_studio(self, active_pet_id)
+	if open_settings:
+		studio_window.switch_workspace_mode(PetStudioWindow.WorkspaceMode.SETTINGS)
 	studio_window.tree_exited.connect(func() -> void:
 		studio_window = null
 	)
@@ -514,20 +677,30 @@ func open_pet_studio() -> void:
 func _load_preferences() -> void:
 	if not FileAccess.file_exists(ACTIVE_PET_PREF):
 		return
-	var parsed = JSON.parse_string(FileAccess.get_file_as_string(ACTIVE_PET_PREF))
+	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(ACTIVE_PET_PREF))
 	if parsed is Dictionary:
-		active_pet_id = str(parsed.get("active_pet_id", "crt_bot_09"))
-		show_hud_pill = bool(parsed.get("show_hud_pill", true))
-		manual_release_on_type = bool(parsed.get("manual_release_on_type", false))
-		user_scale_mul = clampf(float(parsed.get("user_scale_mul", 1.0)), 0.5, 2.0)
+		var pd: Dictionary = parsed
+		active_pet_id = str(pd.get("active_pet_id", "crt_bot_09"))
+		show_hud_pill = bool(pd.get("show_hud_pill", true))
+		manual_release_on_type = bool(pd.get("manual_release_on_type", false))
+		behavior.typing_response.mode = str(pd.get("typing_response", "auto"))
+		if pd.get("without_accessories") is Dictionary:
+			_without_accessories = pd.without_accessories
+		user_scale_mul = clampf(float(pd.get("user_scale_mul", 1.0)), 0.5, 2.0)
+		if pd.get("mcp") is Dictionary:
+			_mcp_prefs = (pd["mcp"] as Dictionary).duplicate(true)
 
 func _save_preferences() -> void:
+	var mcp_dict: Dictionary = mcp_service.to_prefs_dict() if mcp_service != null else _mcp_prefs
 	var f := FileAccess.open(ACTIVE_PET_PREF, FileAccess.WRITE)
 	if f != null:
 		f.store_string(JSON.stringify({
 			"active_pet_id": active_pet_id,
 			"show_hud_pill": show_hud_pill,
 			"manual_release_on_type": manual_release_on_type,
-			"user_scale_mul": user_scale_mul
+			"typing_response": behavior.typing_response.mode,
+			"without_accessories": _without_accessories,
+			"user_scale_mul": user_scale_mul,
+			"mcp": mcp_dict
 		}, "  "))
 		f.close()

@@ -65,6 +65,7 @@ var row_rows_vbox: VBoxContainer
 var pet_name_in: LineEdit
 var btn_apply_dummy: Button
 var btn_apply_native: Button
+var btn_convert_current: Button
 
 var fd_open_grid: FileDialog
 var fd_add_extra_grid: FileDialog
@@ -144,15 +145,15 @@ func _build_ui() -> void:
 	top1.add_theme_constant_override("separation", 8)
 	top_card.add_child(top1)
 
-	var b_open := _add_btn(top1, "📂 Cargar Hoja Grid", func() -> void: fd_open_grid.popup_centered_ratio(0.68))
+	var b_open := _add_btn(top1, "📂 Load Grid Sheet", func() -> void: fd_open_grid.popup_centered_ratio(0.68))
 	StudioTheme.style_button(b_open, "primary")
-	_add_btn(top1, "➕ Añadir Hoja Extra (Multi-Grid)", func() -> void: fd_add_extra_grid.popup_centered_ratio(0.68))
-	_add_btn(top1, "🧪 Ejemplo 6×5", load_sample_grid)
+	_add_btn(top1, "➕ Add Extra Sheet (Multi-Grid)", func() -> void: fd_add_extra_grid.popup_centered_ratio(0.68))
+	_add_btn(top1, "🧪 Example 6×5", load_sample_grid)
 
 	top1.add_child(VSeparator.new())
 	lock_cell_chk = CheckBox.new()
-	lock_cell_chk.text = "Fijar celda compartida (px):"
-	lock_cell_chk.tooltip_text = "Todos los grids del personaje comparten exactamente este tamaño de celda (Ancho × Alto)"
+	lock_cell_chk.text = "Fix shared cell (px):"
+	lock_cell_chk.tooltip_text = "All character grids share exactly this cell size (Width × Height)"
 	lock_cell_chk.toggled.connect(func(on: bool) -> void:
 		lock_shared_cell_size = on
 		shared_cell_size = Vector2i(int(cell_w_spin.value), int(cell_h_spin.value))
@@ -181,7 +182,7 @@ func _build_ui() -> void:
 	top_card.add_child(top2)
 
 	var exp_lbl := Label.new()
-	exp_lbl.text = "🖼 Lienzo Vacío PNG para Aseprite / Krita (Cols × Filas):"
+	exp_lbl.text = "🖼 Empty Canvas PNG for Aseprite / Krita (Cols × Rows):"
 	exp_lbl.add_theme_font_size_override("font_size", 11)
 	exp_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_AMBER)
 	top2.add_child(exp_lbl)
@@ -195,20 +196,20 @@ func _build_ui() -> void:
 	top2.add_child(export_rows_spin)
 
 	export_style_opt = OptionButton.new()
-	export_style_opt.add_item("100% Vacío Transparente RGBA(0,0,0,0)", 0)
+	export_style_opt.add_item("100% Transparent RGBA(0,0,0,0)", 0)
 	export_style_opt.set_item_metadata(0, "pure_empty")
-	export_style_opt.add_item("Con marcas guía sutiles 1px", 1)
+	export_style_opt.add_item("Subtle grid guides 1px", 1)
 	export_style_opt.set_item_metadata(1, "guide_layer")
-	export_style_opt.add_item("Ambos (Vacío + Capa _guia.png)", 2)
+	export_style_opt.add_item("Both (Empty + _guide.png layer)", 2)
 	export_style_opt.set_item_metadata(2, "both")
 	top2.add_child(export_style_opt)
 
-	_add_btn(top2, "💾 Exportar Lienzo PNG...", func() -> void:
+	_add_btn(top2, "💾 Export Canvas PNG...", func() -> void:
 		var cw := int(cell_w_spin.value)
 		var ch := int(cell_h_spin.value)
 		var ec := int(export_cols_spin.value)
 		var er := int(export_rows_spin.value)
-		fd_save_canvas.current_file = "lienzo_grid_%dx%d_celda_%dx%d.png" % [ec, er, cw, ch]
+		fd_save_canvas.current_file = "grid_canvas_%dx%d_cell_%dx%d.png" % [ec, er, cw, ch]
 		fd_save_canvas.popup_centered_ratio(0.68)
 	)
 
@@ -224,8 +225,8 @@ func _build_ui() -> void:
 	validation_lbl.bbcode_enabled = true
 	validation_lbl.fit_content = true
 	validation_lbl.text = (
-		"[color=#94a3b8][b]Multi-Grid Dinámico:[/b] Carga una o varias hojas PNG/WebP (por ejemplo [b]16 frames × 24 animaciones[/b]). " +
-		"Cada hoja puede tener distintas columnas y filas mientras todas compartan exactamente el mismo tamaño de celda [b]Ancho×Alto[/b].[/color]"
+		"[color=#94a3b8][b]Dynamic Multi-Grid:[/b] Load one or multiple PNG/WebP sheets (for example [b]16 frames × 24 animations[/b]). " +
+		"Each sheet can have different columns and rows while all sharing exactly the same cell size [b]Width×Height[/b].[/color]"
 	)
 	vcol.add_child(validation_lbl)
 
@@ -239,7 +240,7 @@ func _build_ui() -> void:
 	split.split_offset = 290
 	add_child(split)
 
-	var c_left := StudioTheme.make_card(split, "Hojas del Personaje y Vista Previa", StudioTheme.ACCENT_CYAN, true)
+	var c_left := StudioTheme.make_card(split, "Character Sheets and Preview", StudioTheme.ACCENT_CYAN, true)
 	c_left.get_parent().custom_minimum_size = Vector2(275, 0)
 
 	var sh_hdr := HBoxContainer.new()
@@ -259,7 +260,7 @@ func _build_ui() -> void:
 	sh_hdr.add_child(sheets_list)
 
 	var b_rm_sh := _add_btn(sh_hdr, "🗑", _remove_active_sheet)
-	b_rm_sh.tooltip_text = "Quitar hoja seleccionada del proyecto Multi-Grid"
+	b_rm_sh.tooltip_text = "Remove selected sheet from Multi-Grid project"
 	StudioTheme.style_button(b_rm_sh, "danger")
 
 	sheet_canvas = GridSheetCanvas.new()
@@ -282,11 +283,11 @@ func _build_ui() -> void:
 	hint_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	hint_lbl.add_theme_font_size_override("font_size", 11)
 	hint_lbl.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
-	hint_lbl.text = "Haz clic en cualquier fila para previsualizarla a su FPS real. Las celdas vacías finales se atenúan y recortan automáticamente."
+	hint_lbl.text = "Click any row to preview it at its real FPS. Empty final cells are automatically dimmed and cropped."
 	prev_box.add_child(hint_lbl)
 
 	# RIGHT CARD: Active Sheet Geometry + Full-Width Custom Row Table
-	var c_right := StudioTheme.make_card(split, "Definición de Animaciones Custom por Fila", StudioTheme.ACCENT_AMBER, true)
+	var c_right := StudioTheme.make_card(split, "Custom Animation Definitions per Row", StudioTheme.ACCENT_AMBER, true)
 
 	var geom_grid := HBoxContainer.new()
 	geom_grid.add_theme_constant_override("separation", 8)
@@ -299,27 +300,27 @@ func _build_ui() -> void:
 	spacing_x_spin = _make_spin(0, 64, 1, 0, _on_active_sheet_geom_edited)
 	spacing_y_spin = _make_spin(0, 64, 1, 0, _on_active_sheet_geom_edited)
 
-	_add_lbl_w(geom_grid, "Columnas (Frames X):", cols_spin)
-	_add_lbl_w(geom_grid, "Filas (Anims Y):", rows_spin)
-	_add_lbl_w(geom_grid, "Margen X/Y:", margin_x_spin)
+	_add_lbl_w(geom_grid, "Columns (Frames X):", cols_spin)
+	_add_lbl_w(geom_grid, "Rows (Anims Y):", rows_spin)
+	_add_lbl_w(geom_grid, "Margin X/Y:", margin_x_spin)
 	geom_grid.add_child(margin_y_spin)
-	_add_lbl_w(geom_grid, "Espaciado X/Y:", spacing_x_spin)
+	_add_lbl_w(geom_grid, "Spacing X/Y:", spacing_x_spin)
 	geom_grid.add_child(spacing_y_spin)
 
 	# Clean Column Headers aligned with row controls
 	var hdr_bar := HBoxContainer.new()
 	hdr_bar.add_theme_constant_override("separation", 5)
 	c_right.add_child(hdr_bar)
-	_add_col_hdr(hdr_bar, "Fila", 50)
-	_add_col_hdr(hdr_bar, "Nombre Animación", 118, true)
-	_add_col_hdr(hdr_bar, "Etiquetas (Tags)", 105, true)
-	_add_col_hdr(hdr_bar, "Inicio", 58)
-	_add_col_hdr(hdr_bar, "Fin", 58)
+	_add_col_hdr(hdr_bar, "Row", 50)
+	_add_col_hdr(hdr_bar, "Animation Name", 118, true)
+	_add_col_hdr(hdr_bar, "Tags", 105, true)
+	_add_col_hdr(hdr_bar, "Start", 58)
+	_add_col_hdr(hdr_bar, "End", 58)
 	_add_col_hdr(hdr_bar, "FPS", 58)
 	_add_col_hdr(hdr_bar, "Loop", 54)
-	_add_col_hdr(hdr_bar, "→ Siguiente", 94)
-	_add_col_hdr(hdr_bar, "Regla Inicial", 138)
-	_add_col_hdr(hdr_bar, "Valor N", 64)
+	_add_col_hdr(hdr_bar, "→ Next", 94)
+	_add_col_hdr(hdr_bar, "Initial Rule", 138)
+	_add_col_hdr(hdr_bar, "Value N", 64)
 
 	var rscroll := ScrollContainer.new()
 	rscroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -340,9 +341,9 @@ func _build_ui() -> void:
 	bot.add_theme_constant_override("separation", 8)
 	bot_card.add_child(bot)
 
-	_add_lbl_w(bot, "Nombre de la nueva mascota:", null)
+	_add_lbl_w(bot, "New Pet Name:", null)
 	pet_name_in = LineEdit.new()
-	pet_name_in.placeholder_text = "Nombre de la mascota"
+	pet_name_in.placeholder_text = "Pet Name"
 	pet_name_in.text = "Custom Grid Pet"
 	pet_name_in.custom_minimum_size = Vector2(210, 0)
 	bot.add_child(pet_name_in)
@@ -351,13 +352,13 @@ func _build_ui() -> void:
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bot.add_child(sp)
 
-	_add_btn(bot, "✂ Desglosar Mascota Actual a Frames Nativos", func() -> void: request_convert_current_pet_to_native.emit())
+	btn_convert_current = _add_btn(bot, "✂ Split Current Pet into Native Frames", func() -> void: request_convert_current_pet_to_native.emit())
 
-	btn_apply_dummy = _add_btn(bot, "⚡ Crear Mascota Multi-Grid", func() -> void: _execute_import(false))
+	btn_apply_dummy = _add_btn(bot, "⚡ Create Multi-Grid Pet", func() -> void: _execute_import(false))
 	btn_apply_dummy.disabled = true
 	StudioTheme.style_button(btn_apply_dummy, "primary")
 
-	btn_apply_native = _add_btn(bot, "🔧 Crear y Convertir a Frames Nativos (◆)", func() -> void: _execute_import(true))
+	btn_apply_native = _add_btn(bot, "🔧 Create and Convert to Native Frames (◆)", func() -> void: _execute_import(true))
 	btn_apply_native.disabled = true
 	StudioTheme.style_button(btn_apply_native, "primary")
 
@@ -376,7 +377,7 @@ func _build_dialogs() -> void:
 	fd_open_grid.theme = StudioTheme.get_theme()
 	fd_open_grid.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	fd_open_grid.access = FileDialog.ACCESS_FILESYSTEM
-	fd_open_grid.filters = PackedStringArray(["*.png, *.webp ; Hoja Grid PNG / WebP"])
+	fd_open_grid.filters = PackedStringArray(["*.png, *.webp; Grid PNG / WebP Sheet"])
 	fd_open_grid.current_dir = ProjectSettings.globalize_path("res://examples_packs")
 	fd_open_grid.file_selected.connect(func(p: String) -> void: load_grid_image_from_path(p, -1, -1, false))
 	add_child(fd_open_grid)
@@ -385,7 +386,7 @@ func _build_dialogs() -> void:
 	fd_add_extra_grid.theme = StudioTheme.get_theme()
 	fd_add_extra_grid.file_mode = FileDialog.FILE_MODE_OPEN_FILE
 	fd_add_extra_grid.access = FileDialog.ACCESS_FILESYSTEM
-	fd_add_extra_grid.filters = PackedStringArray(["*.png, *.webp ; Hoja Adicional Multi-Grid (mismo tamaño de celda)"])
+	fd_add_extra_grid.filters = PackedStringArray(["*.png, *.webp; Additional Multi-Grid Sheet (same cell size)"])
 	fd_add_extra_grid.current_dir = ProjectSettings.globalize_path("res://examples_packs")
 	fd_add_extra_grid.file_selected.connect(func(p: String) -> void: load_grid_image_from_path(p, -1, -1, true))
 	add_child(fd_add_extra_grid)
@@ -394,7 +395,7 @@ func _build_dialogs() -> void:
 	fd_save_canvas.theme = StudioTheme.get_theme()
 	fd_save_canvas.file_mode = FileDialog.FILE_MODE_SAVE_FILE
 	fd_save_canvas.access = FileDialog.ACCESS_FILESYSTEM
-	fd_save_canvas.filters = PackedStringArray(["*.png ; Lienzo Grid PNG"])
+	fd_save_canvas.filters = PackedStringArray(["*.png; Grid PNG Canvas"])
 	fd_save_canvas.file_selected.connect(func(p: String) -> void:
 		var out_p := p if p.ends_with(".png") else (p + ".png")
 		var st_mode := str(export_style_opt.get_item_metadata(export_style_opt.selected))
@@ -406,12 +407,12 @@ func _build_dialogs() -> void:
 		if bool(res.get("ok", false)):
 			var sz: Vector2i = res["size"]
 			var files_str := ", ".join(PackedStringArray(res["files"]))
-			validation_lbl.text = "[color=#34d399][b]✔ Lienzo exportado[/b] (%d×%d px totales · %d×%d celdas de %d×%d px): %s[/color]" % [
+			validation_lbl.text = "[color=#34d399][b]✔ Canvas exported[/b] (%d×%d px total · %d×%d cells of %d×%d px): %s[/color]" % [
 				sz.x, sz.y, int(export_cols_spin.value), int(export_rows_spin.value),
 				int(cell_w_spin.value), int(cell_h_spin.value), files_str
 			]
 		else:
-			validation_lbl.text = "[color=#fb7185][b]✖ Error al exportar lienzo:[/b] %s[/color]" % str(res.get("error", ""))
+			validation_lbl.text = "[color=#fb7185][b]✖ Error exporting canvas:[/b] %s[/color]" % str(res.get("error", ""))
 	)
 	add_child(fd_save_canvas)
 
@@ -488,19 +489,19 @@ func _revalidate_all_sheets(rebuild_active_rows: bool) -> void:
 
 	if not all_ok:
 		var errs: Array = multi_res.get("errors", [])
-		validation_lbl.text = "[color=#fb7185][b]✖ Regla Multi-Grid incumplida:[/b] %s[/color]" % " | ".join(PackedStringArray(errs))
+		validation_lbl.text = "[color=#fb7185][b]✖ Multi-Grid rule violated:[/b] %s[/color]" % " | ".join(PackedStringArray(errs))
 		var cur_val := current_validation
 		var sugs: Array = cur_val.get("suggestions", [])
 		if not sugs.is_empty() and active_sheet_idx >= 0:
 			var sl := Label.new()
-			sl.text = "Divisiones exactas detectadas:"
+			sl.text = "Exact grid divisions detected:"
 			sl.add_theme_font_size_override("font_size", 11)
 			suggestions_box.add_child(sl)
 			for s in sugs:
 				var sc := int(s["cols"])
 				var sr := int(s["rows"])
 				var b := Button.new()
-				b.text = "%d×%d (celda %d×%d px)" % [sc, sr, int(s["cell_w"]), int(s["cell_h"])]
+				b.text = "%d×%d (cell %d×%d px)" % [sc, sr, int(s["cell_w"]), int(s["cell_h"])]
 				b.pressed.connect(func() -> void:
 					sheets[active_sheet_idx]["cols"] = sc
 					sheets[active_sheet_idx]["rows"] = sr
@@ -513,21 +514,21 @@ func _revalidate_all_sheets(rebuild_active_rows: bool) -> void:
 		for sh in sheets:
 			total_anims += int(sh["rows"])
 		validation_lbl.text = (
-			"[color=#34d399][b]✔ Proyecto Multi-Grid válido:[/b] [b]%d[/b] hoja(s) · Celda compartida [b]%d×%d px[/b] · " +
-			"[b]%d[/b] filas de animación listas para configurar.[/color]"
+			"[color=#34d399][b]✔ Valid Multi-Grid Project:[/b] [b]%d[/b] sheet(s) · Shared cell [b]%d×%d px[/b] · " +
+			"[b]%d[/b] animation rows ready to configure."
 		) % [sheets.size(), shared_cell_size.x, shared_cell_size.y, total_anims]
 
 	_rebuild_rows_editor_for_active_sheet()
 	sheet_canvas.queue_redraw()
 	cell_preview.queue_redraw()
 
-func _generate_default_row_mappings(sheet_idx: int, cols: int, rows: int, scan_list: Array) -> Array[Dictionary]:
+static func _generate_default_row_mappings(sheet_idx: int, cols: int, rows: int, scan_list: Array) -> Array[Dictionary]:
 	var starter_presets: Array[Array] = [
-		["idle", "idle, base", "postura_base_idle", 0.0, true],
-		["typing_flow", "typing, flow", "racha_kpm", 70.0, true],
-		["tap_left", "typing, hit", "al_pulsar_tecla", 0.0, false],
-		["tap_right", "typing, hit", "al_pulsar_tecla", 0.0, false],
-		["idle_sleep", "idle, sleep", "inactivo_seg", 120.0, true]
+		["idle", "idle, base", "base_idle_posture", 0.0, true],
+		["typing_flow", "typing, flow", "typing_streak_kpm", 70.0, true],
+		["tap_left", "typing, hit", "on_key_press", 0.0, false],
+		["tap_right", "typing, hit", "on_key_press", 0.0, false],
+		["idle_sleep", "idle, sleep", "idle_seconds", 120.0, true]
 	]
 	var out: Array[Dictionary] = []
 	for r in range(rows):
@@ -538,7 +539,7 @@ func _generate_default_row_mappings(sheet_idx: int, cols: int, rows: int, scan_l
 
 		var cname := "anim_%02d" % (r + 1) if sheet_idx == 0 else ("g%d_anim_%02d" % [sheet_idx + 1, r + 1])
 		var tags_str := "custom"
-		var tkind := "solo_encadenada_o_manual" if has_art else "(ignorar_fila)"
+		var tkind := "chained_or_manual_only" if has_art else "(skip_row)"
 		var tval := 0.0
 		var is_loop := true
 
@@ -561,7 +562,7 @@ func _generate_default_row_mappings(sheet_idx: int, cols: int, rows: int, scan_l
 			"next_clip": "",
 			"trigger_kind": tkind,
 			"trigger_value": tval,
-			"trigger_zone": "cabeza"
+			"trigger_zone": "head"
 		})
 	return out
 
@@ -588,7 +589,7 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 		var pbtn := Button.new()
 		pbtn.text = "▶%02d" % r
 		pbtn.custom_minimum_size = Vector2(50, 0)
-		pbtn.tooltip_text = "Previsualizar fila %d" % r
+		pbtn.tooltip_text = "Preview row %d" % r
 		pbtn.pressed.connect(func() -> void:
 			selected_preview_row = r_idx
 			_anim_frame_clock = 0.0
@@ -598,7 +599,7 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 
 		var name_ed := LineEdit.new()
 		name_ed.text = str(cfg.get("clip_name", "anim_%02d" % (r + 1)))
-		name_ed.placeholder_text = "nombre_anim"
+		name_ed.placeholder_text = "animation_name"
 		name_ed.custom_minimum_size = Vector2(118, 0)
 		name_ed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		name_ed.text_changed.connect(func(txt: String) -> void: cfg["clip_name"] = txt)
@@ -609,7 +610,7 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 		tags_ed.placeholder_text = "idle, hit..."
 		tags_ed.custom_minimum_size = Vector2(105, 0)
 		tags_ed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		tags_ed.tooltip_text = "Etiquetas separadas por coma para clasificar esta animación"
+		tags_ed.tooltip_text = "Comma-separated labels to classify this animation"
 		tags_ed.text_changed.connect(func(txt: String) -> void: cfg["tags"] = txt)
 		hrow.add_child(tags_ed)
 
@@ -631,7 +632,7 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 
 		var sp_fps := _make_spin(1, 120, 1, float(cfg.get("fps", 10.0)), Callable())
 		sp_fps.custom_minimum_size = Vector2(58, 0)
-		sp_fps.tooltip_text = "Fotogramas por segundo (FPS)"
+		sp_fps.tooltip_text = "Frames per second (FPS)"
 		sp_fps.value_changed.connect(func(v: float) -> void: cfg["fps"] = v)
 		hrow.add_child(sp_fps)
 
@@ -644,9 +645,9 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 
 		var chain_ed := LineEdit.new()
 		chain_ed.text = str(cfg.get("next_clip", ""))
-		chain_ed.placeholder_text = "→ sig_clip"
+		chain_ed.placeholder_text = "→ next_clip"
 		chain_ed.custom_minimum_size = Vector2(94, 0)
-		chain_ed.tooltip_text = "Al terminar esta animación (sin Loop), reproducir automáticamente este clip"
+		chain_ed.tooltip_text = "After finishing this animation (without loop), automatically play this clip"
 		chain_ed.text_changed.connect(func(txt: String) -> void: cfg["next_clip"] = txt)
 		hrow.add_child(chain_ed)
 
@@ -654,7 +655,7 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 		trig_opt.fit_to_longest_item = false
 		trig_opt.custom_minimum_size = Vector2(138, 0)
 		trig_opt.clip_text = true
-		var cur_tk := str(cfg.get("trigger_kind", "solo_encadenada_o_manual"))
+		var cur_tk := str(cfg.get("trigger_kind", "chained_or_manual_only"))
 		var sel_tk := 0
 		for ti in range(AssetGridImporter.QUICK_TRIGGER_KINDS.size()):
 			var kname := AssetGridImporter.QUICK_TRIGGER_KINDS[ti]
@@ -669,7 +670,7 @@ func _rebuild_rows_editor_for_active_sheet() -> void:
 
 		var sp_tv := _make_spin(0, 50000, 5, float(cfg.get("trigger_value", 0.0)), Callable())
 		sp_tv.custom_minimum_size = Vector2(64, 0)
-		sp_tv.tooltip_text = "Parámetro numérico N (KPM, segundos inactivo o cada N teclas/clics)"
+		sp_tv.tooltip_text = "Numeric parameter N (KPM, seconds of inactivity or every N keypresses/clicks)"
 		sp_tv.value_changed.connect(func(v: float) -> void: cfg["trigger_value"] = v)
 		hrow.add_child(sp_tv)
 
@@ -681,15 +682,8 @@ func _execute_import(convert_to_native: bool) -> void:
 	var nm := pet_name_in.text.strip_edges()
 	if nm.is_empty():
 		nm = "Custom MultiGrid Pet"
-	var slug := PetSchema.sanitize_slug(nm)
-	var base := slug
-	var n := 2
-	while FileAccess.file_exists(PetPackIO.get_pet_dir(slug).path_join("manifest.json")):
-		slug = "%s_%d" % [base, n]
-		n += 1
-
 	var enforced := shared_cell_size if lock_shared_cell_size else Vector2i.ZERO
-	var res := AssetGridImporter.build_pet_from_multi_grids(slug, nm, sheets, enforced, convert_to_native)
+	var res := AssetGridImporter.build_pet_from_multi_grids(nm, nm, sheets, enforced, convert_to_native)
 	if bool(res.get("ok", false)):
 		grid_pet_created.emit(str(res["pet_id"]), convert_to_native)
 
@@ -700,7 +694,7 @@ func _draw_sheet_preview(surf: Control) -> void:
 	surf.draw_rect(Rect2(Vector2.ZERO, surf.size), StudioTheme.BG_INPUT, true)
 	surf.draw_rect(Rect2(Vector2.ZERO, surf.size), StudioTheme.BORDER_SUBTLE, false, 1.0)
 	if active_sheet_idx < 0 or active_sheet_idx >= sheets.size():
-		surf.draw_string(ThemeDB.fallback_font, Vector2(14, surf.size.y * 0.5), "Carga una hoja PNG/WebP o pulsa 'Ejemplo 6×5'", HORIZONTAL_ALIGNMENT_LEFT, surf.size.x - 24, 11, StudioTheme.TEXT_MUTED)
+		surf.draw_string(ThemeDB.fallback_font, Vector2(14, surf.size.y * 0.5), "Load a PNG/WebP sheet or press 'Example 6×5'", HORIZONTAL_ALIGNMENT_LEFT, surf.size.x - 24, 11, StudioTheme.TEXT_MUTED)
 		return
 
 	var sh: Dictionary = sheets[active_sheet_idx]
@@ -732,7 +726,7 @@ func _draw_sheet_preview(surf: Control) -> void:
 		var rcfg: Dictionary = rmaps[r] if r < rmaps.size() else {}
 		var c0 := int(rcfg.get("start_col", 0))
 		var c1 := int(rcfg.get("end_col", cols - 1))
-		var ignored := str(rcfg.get("trigger_kind", "")) == "(ignorar_fila)"
+		var ignored := str(rcfg.get("trigger_kind", "")) == "(skip_row)"
 
 		for c in range(cols):
 			var crect := AssetGridImporter.get_cell_rect(c, r, csz.x, csz.y, margin, spacing)

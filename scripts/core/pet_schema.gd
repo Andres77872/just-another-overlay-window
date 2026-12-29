@@ -1,12 +1,18 @@
 class_name PetSchema
 extends RefCounted
 
-const SCHEMA_VERSION := 2
+const Zone2D := preload("res://scripts/core/pet_zone_2d.gd")
+const SpriteSequence := preload("res://scripts/core/sprite_sequence.gd")
+const MAIN_ZONE_DESCRIPTION := "Main interactive zone over the pet"
+const SCHEMA_VERSION := 3
 const MAX_NODES := 128
 const MAX_CLIPS := 512
 const MAX_TRIGGERS := 256
 const MAX_HITBOXES := 64
+const MAX_CONDITION_DEPTH := 8
 const MAX_GRIDS := 32
+const MAX_EXTERNAL_3D_CLIPS := 32
+const MAX_SPRING_CHAINS_3D := 64
 const MAX_PACK_UNCOMPRESSED_BYTES := 96 * 1024 * 1024
 const MAX_IMAGE_DIMENSION := 8192
 
@@ -41,6 +47,10 @@ const VALID_CONDITION_TYPES: Array[String] = [
 	"active_clip",         # Current clip playing on posture or action
 	"active_clip_has_tag", # Current posture clip carries a given semantic tag (e.g. "idle", "sleep")
 	"mouse_over_pet",      # Boolean: cursor currently inside pet window/hull
+	"pointer_distance",    # Local pixels to an optional origin in rig space
+	"drag_direction",      # Last horizontal direction during a drag (-1, 0 or 1)
+	"drag_speed",          # Smoothed speed in screen pixels per second
+	"drag_vertical",       # Dominant vertical travel (-1 up, +1 down, 0 otherwise)
 	"mouse_in_hitbox",     # String/Zone: cursor currently inside specific hitbox ID
 	"is_dragging",         # Boolean: pet currently being dragged
 	"time_of_day_hour",    # Local system hour (0..23), 100% offline
@@ -53,16 +63,16 @@ const VALID_COMPARISONS: Array[String] = ["==", "!=", ">=", "<=", ">", "<", "mod
 static func is_safe_rel_path(rel_path: String) -> bool:
 	if rel_path.is_empty():
 		return false
-	if rel_path.begins_with("/") or rel_path.begins_with("\\") or ":" in rel_path:
+	if rel_path.begins_with("/") or "\\" in rel_path or ":" in rel_path:
 		return false
 	var parts := rel_path.split("/")
 	for p in parts:
 		if p == "" or p == "." or p == "..":
 			return false
 	var ext := rel_path.get_extension().to_lower()
-	if ext in ["gd", "gdc", "tres", "res", "tscn", "scn", "so", "dll", "sh"]:
+	if ext in ["gd", "gdc", "tres", "res", "tscn", "scn", "gltf", "so", "dll", "sh"]:
 		return false
-	return ext in ["png", "webp", "wav", "ogg", "json"]
+	return ext in ["png", "webp", "wav", "ogg", "json", "glb", "vrm", "vrma"]
 
 static func sanitize_slug(raw: String) -> String:
 	var s := raw.to_lower().strip_edges()
@@ -82,10 +92,11 @@ static func make_empty_manifest(pet_id: String, pet_name: String) -> Dictionary:
 	var def_beh := default_behavior_block()
 	return {
 		"schema_version": SCHEMA_VERSION,
+		"rig_mode": "2d",
 		"id": clean_id,
 		"name": pet_name,
 		"author": "Local Studio",
-		"description": "Mascota personalizada creada con el Framework v2.",
+		"description": "Custom pet created with Framework v3.",
 		"canvas_size": [320, 320],
 		"root_offset": [160.0, 210.0],
 		"base_scale": 1.0,
@@ -93,19 +104,25 @@ static func make_empty_manifest(pet_id: String, pet_name: String) -> Dictionary:
 			"cell_size": [64, 64],
 			"sheets": []
 		},
+		"model_3d": default_model_3d_block(),
+		"camera_3d": default_camera_3d_block(),
+		"lighting_3d": default_lighting_3d_block(),
+		"reactive_3d": default_reactive_3d_block(),
 		"nodes": [],
 		"hitboxes": [
 			{
-				"id": "zona_principal",
+				"id": "main_zone",
 				"shape": "rect",
 				"rect": [-48.0, -96.0, 96.0, 96.0],
-				"description": "Zona interactiva principal sobre la mascota"
+				"description": MAIN_ZONE_DESCRIPTION
 			}
 		],
 		"clips": {
 			"idle": make_default_clip(1.6, true, "cubic", ["idle"])
 		},
-		"triggers": build_v2_triggers_from_legacy_behavior(def_beh, {"idle": true}),
+		# Generators add the other clips after this call. Synthesize rules at
+		# validation time, when the complete set of animations is available.
+		"triggers": [],
 		"behavior": def_beh
 	}
 
@@ -123,7 +140,91 @@ static func make_default_clip(duration: float = 1.0, loop: bool = false, interp:
 		"next_clip": "",        # Direct animation chain: when this clip finishes, automatically start next_clip!
 		"next_candidates": [],  # Optional weighted branching: [{ "clip": "anim_6a", "weight": 1.0 }, ...]
 		"impulses": [],
-		"tracks": {}
+		"tracks": {},
+		"source": "auto",
+		"tracks_3d": {"bones": {}, "expressions": {}}
+	}
+
+static func make_empty_3d_manifest(pet_id: String, pet_name: String, model_rel_path: String, model_fmt: String = "auto") -> Dictionary:
+	var m := make_empty_manifest(pet_id, pet_name)
+	m["rig_mode"] = "3d"
+	m["canvas_size"] = [340, 360]
+	m["description"] = "Interactive 3D pet (%s) created with Pet Studio." % model_fmt.to_upper()
+	m["model_3d"]["file"] = model_rel_path
+	m["model_3d"]["format"] = model_fmt
+	m["hitboxes"] = [
+		{
+			"id": "head",
+			"shape": "bone_sphere",
+			"bone": "Head",
+			"offset_3d": [0.0, 0.06, 0.0],
+			"radius_m": 0.16,
+			"rect": [-46.0, -130.0, 92.0, 64.0],
+			"circle": [0.0, -98.0, 40.0],
+			"description": "Character 3D head"
+		},
+		{
+			"id": "body",
+			"shape": "bone_sphere",
+			"bone": "Chest",
+			"offset_3d": [0.0, 0.0, 0.0],
+			"radius_m": 0.20,
+			"rect": [-52.0, -64.0, 104.0, 74.0],
+			"circle": [0.0, -28.0, 46.0],
+			"description": "Character 3D torso"
+		}
+	]
+	return m
+
+static func default_model_3d_block() -> Dictionary:
+	return {
+		"file": "",
+		"format": "auto",
+		"use_builtin_humanoid_clips": true,
+		"external_clip_files": [],
+		"external_clip_aliases": {},
+		"hidden_clips": [],
+		"mtoon_outline_scale": 1.0,
+		"max_texture_size": 2048
+	}
+
+static func default_camera_3d_block() -> Dictionary:
+	return {
+		"projection": "perspective",
+		"fov_deg": 30.0,
+		"ortho_size": 1.55,
+		"position": [0.0, 1.05, 2.15],
+		"target": [0.0, 0.96, 0.0],
+		"supersampling": 1.0
+	}
+
+static func default_lighting_3d_block() -> Dictionary:
+	return {
+		"key_energy": 1.15,
+		"key_rot_deg": [-32.0, 28.0, 0.0],
+		"key_color": "#fffaf0",
+		"ambient_color": "#d4e3ff",
+		"ambient_energy": 0.58,
+		"ground_blob_shadow": true
+	}
+
+static func default_reactive_3d_block() -> Dictionary:
+	return {
+		"look_at_cursor": {
+			"enabled": true,
+			"influence": 0.65,
+			"max_yaw_deg": 38.0,
+			"max_pitch_deg": 22.0
+		},
+		"window_drag_spring_force": 0.0045,
+		"procedural_desk_typing_ik": {
+			"enabled": false,
+			"desk_height_y": 0.84,
+			"desk_forward_z": 0.26,
+			"spread_x": 0.15,
+			"strike_depth": 0.07
+		},
+		"extra_spring_chains": []
 	}
 
 static func make_default_hitbox(zone_id: String, rect_arr: Array = [-40.0, -80.0, 80.0, 60.0]) -> Dictionary:
@@ -132,7 +233,7 @@ static func make_default_hitbox(zone_id: String, rect_arr: Array = [-40.0, -80.0
 		"shape": "rect",
 		"rect": [float(rect_arr[0]), float(rect_arr[1]), maxf(8.0, float(rect_arr[2])), maxf(8.0, float(rect_arr[3]))],
 		"circle": [0.0, -40.0, 36.0],
-		"description": "Zona clickeable " + zone_id
+		"description": "Clickable zone " + zone_id
 	}
 
 static func make_default_trigger(trig_id: String, trig_name: String, event_dict: Dictionary, cond_dict: Dictionary, clips_list: Array, channel: String = "action_auto", priority: int = 20) -> Dictionary:
@@ -147,7 +248,9 @@ static func make_default_trigger(trig_id: String, trig_name: String, event_dict:
 		"enabled": true,
 		"priority": priority,
 		"channel": channel if channel in ["posture", "action_auto", "action_a", "action_b"] else "action_auto",
-		"cooldown_sec": 0.02 if channel != "posture" else 0.0,
+		# A desktop sample can contain several independent key downs.
+		# Only an authored cooldown should discard events from that sample.
+		"cooldown_sec": 0.0 if channel == "posture" or event_dict.get("type") in ["global_key_press", "global_key_release"] else 0.02,
 		"once_per_session": false,
 		"once_per_day": false,
 		"event": event_dict,
@@ -165,6 +268,7 @@ static func default_behavior_block() -> Dictionary:
 	return {
 		"default_idle": "idle",
 		"typing_flow": {
+			"enter_combo": 2,
 			"enabled": true,
 			"clip": "typing_flow",
 			"enter_kpm": 65.0,
@@ -198,9 +302,9 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 
 	# 1. Base Default Idle Posture (lowest priority fallback)
 	var def_idle := str(beh.get("default_idle", "idle"))
-	if not def_idle.is_empty():
+	if not def_idle.is_empty() and (available_clips.is_empty() or available_clips.has(def_idle)):
 		trigs.append(make_default_trigger(
-			"posture_base_idle", "Postura Base Idle",
+			"posture_base_idle", "Base idle posture",
 			{"type": "state_poll"},
 			{"type": "always"},
 			[def_idle], "posture", 0
@@ -212,10 +316,16 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 		var fclip := str(tf.get("clip", "typing_flow"))
 		if available_clips.is_empty() or available_clips.has(fclip):
 			var enter_kpm := float(tf.get("enter_kpm", 65.0))
+			var combo := clampi(int(tf.get("enter_combo", 0)),0,1000)
+			var gate := {"type":"kpm","cmp":">=","value":enter_kpm,"hold_exit_sec":float(tf.get("exit_delay_sec",1.4))}
+			var label := "Typing at %d KPM" % int(enter_kpm)
+			if combo > 0:
+				gate = {"op":"OR","conditions":[gate,{"type":"typing_combo","cmp":">=","value":combo}]}
+				label += " or %d keys in a row" % combo
 			trigs.append(make_default_trigger(
-				"posture_typing_flow", "Racha de Escritura (KPM >= %d)" % int(enter_kpm),
+				"posture_typing_flow", label,
 				{"type": "state_poll"},
-				{"type": "kpm", "cmp": ">=", "value": enter_kpm, "hold_exit_sec": float(tf.get("exit_delay_sec", 1.4))},
+				gate,
 				[fclip], "posture", 40
 			))
 
@@ -229,7 +339,7 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 				var asec := float(st.get("after_sec", 25.0))
 				if not sclip.is_empty() and (available_clips.is_empty() or available_clips.has(sclip)):
 					var t := make_default_trigger(
-						"posture_idle_%ds" % int(asec), "Inactividad >= %ds" % int(asec),
+						"posture_idle_%ds" % int(asec), "Inactivity >= %ds" % int(asec),
 						{"type": "state_poll"},
 						{"type": "idle_time", "cmp": ">=", "value": asec},
 						[sclip], "posture", 10 + i * 10
@@ -246,12 +356,11 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 				valid_chs.append(str(c))
 		if not valid_chs.is_empty():
 			var kt := make_default_trigger(
-				"on_global_key_ab", "Al Pulsar Tecla Global (Canales Alternados)",
+				"on_global_key_ab", "On global keypress (alternate channels)",
 				{"type": "global_key_press"},
 				{"type": "always"},
 				valid_chs, "action_auto", 30
 			)
-			kt["cooldown_sec"] = 0.018
 			trigs.append(kt)
 
 	# 5. Global Mouse Clicks
@@ -261,14 +370,14 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 		var cr := str(clks.get("right", ""))
 		if not cl.is_empty() and (available_clips.is_empty() or available_clips.has(cl)):
 			trigs.append(make_default_trigger(
-				"on_click_left", "Al Hacer Clic Izquierdo",
+				"on_click_left", "On left click",
 				{"type": "global_mouse_click", "button": "left"},
 				{"type": "always"},
 				[cl], "action_auto", 25
 			))
 		if not cr.is_empty() and (available_clips.is_empty() or available_clips.has(cr)):
 			trigs.append(make_default_trigger(
-				"on_click_right", "Al Hacer Clic Derecho",
+				"on_click_right", "On right click",
 				{"type": "global_mouse_click", "button": "right"},
 				{"type": "always"},
 				[cr], "action_auto", 25
@@ -292,7 +401,7 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 							]
 						}
 					trigs.append(make_default_trigger(
-						"periodic_%d" % i, "Temporizador Periódico (%s)" % pclip,
+						"periodic_%d" % i, "Periodic Timer (%s)" % pclip,
 						{"type": "periodic_timer", "every_sec": float(p.get("every_sec", 4.2)), "jitter_sec": float(p.get("jitter_sec", 1.6))},
 						cond,
 						[pclip], "action_auto", 15
@@ -309,7 +418,7 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 					var metric := str(ml.get("metric", "keys_today"))
 					var every_n := maxi(1, int(ml.get("every_n", 100)))
 					trigs.append(make_default_trigger(
-						"milestone_%s_%d" % [metric, every_n], "Cada %d (%s)" % [every_n, metric],
+						"milestone_%s_%d" % [metric, every_n], "Every %d (%s)" % [every_n, metric],
 						{"type": "counter_every_n", "metric": metric, "every_n": every_n},
 						{"type": "always"},
 						[mclip], "action_auto", 50
@@ -319,7 +428,7 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 	var pet_tap_clip := "celebrate" if available_clips.has("celebrate") else ("click_left" if available_clips.has("click_left") else "")
 	if not pet_tap_clip.is_empty():
 		trigs.append(make_default_trigger(
-			"on_pet_direct_click", "Al Hacer Clic Sobre la Mascota",
+			"on_pet_direct_click", "On pet click",
 			{"type": "pet_click", "button": "left"},
 			{"type": "always"},
 			[pet_tap_clip], "action_auto", 45
@@ -332,14 +441,14 @@ static func build_v2_triggers_from_legacy_behavior(beh: Dictionary, available_cl
 		var drop_c := str(dr.get("drop_clip", ""))
 		if not dclip.is_empty() and (available_clips.is_empty() or available_clips.has(dclip)):
 			trigs.append(make_default_trigger(
-				"posture_dragging", "Mientras se Arrastra la Mascota",
+				"posture_dragging", "While dragging the pet",
 				{"type": "state_poll"},
 				{"type": "is_dragging", "cmp": "==", "value": 1.0},
 				[dclip], "posture", 100
 			))
 		if not drop_c.is_empty() and (available_clips.is_empty() or available_clips.has(drop_c)):
 			trigs.append(make_default_trigger(
-				"on_drag_drop", "Al Soltar Mascota tras Arrastrar",
+				"on_drag_drop", "On drop",
 				{"type": "pet_drag_drop"},
 				{"type": "always"},
 				[drop_c], "action_auto", 60
@@ -391,7 +500,9 @@ static func make_default_node(node_id: String, parent_id: String = "", sprite_re
 static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 	var m := raw.duplicate(true)
 	m["schema_version"] = SCHEMA_VERSION
-	m["id"] = sanitize_slug(str(m.get("id", "mascota")))
+	var rmode := str(m.get("rig_mode", "2d")).to_lower().strip_edges()
+	m["rig_mode"] = "3d" if rmode == "3d" else "2d"
+	m["id"] = sanitize_slug(str(m.get("id", "pet")))
 	m["name"] = str(m.get("name", m["id"])).substr(0, 80)
 	m["author"] = str(m.get("author", "Local")).substr(0, 80)
 	m["description"] = str(m.get("description", "")).substr(0, 400)
@@ -410,8 +521,12 @@ static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 	m["root_offset"] = [float(roff[0]), float(roff[1])]
 	m["base_scale"] = clampf(float(m.get("base_scale", 1.0)), 0.15, 6.0)
 
-	# 1. Validate Multi-Grid Dynamic Cell Spec (grid_spec)
+	# 1. Validate Multi-Grid Dynamic Cell Spec (grid_spec) & 3D Configuration Blocks
 	m["grid_spec"] = _sanitize_grid_spec(m.get("grid_spec", {}))
+	m["model_3d"] = _sanitize_model_3d(m.get("model_3d", {}))
+	m["camera_3d"] = _sanitize_camera_3d(m.get("camera_3d", {}))
+	m["lighting_3d"] = _sanitize_lighting_3d(m.get("lighting_3d", {}))
+	m["reactive_3d"] = _sanitize_reactive_3d(m.get("reactive_3d", {}))
 
 	# 2. Validate Rig Nodes
 	var clean_nodes: Array = []
@@ -433,6 +548,12 @@ static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 			nd["rotation_deg"] = clampf(float(nd.get("rotation_deg", 0.0)), -36000.0, 36000.0)
 			nd["z_index"] = clampi(int(nd.get("z_index", 0)), -200, 200)
 			nd["modulate"] = str(nd.get("modulate", "#ffffffff"))
+			nd["interactive"] = bool(nd.get("interactive", true))
+			if nd.has("accessory"):
+				nd.accessory = bool(nd.accessory)
+			if nd.has("pixels_per_unit"):
+				nd.pixels_per_unit = clampf(float(nd.pixels_per_unit),1.0,4.0)
+			nd["filter"] = "linear" if nd.get("filter") == "linear" else "nearest"
 
 			var clean_vars := {}
 			var rvars = nd.get("variants", {})
@@ -442,13 +563,7 @@ static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 					if vd is Dictionary:
 						var fpath := str(vd.get("file", ""))
 						if is_safe_rel_path(fpath):
-							clean_vars[str(vk)] = {
-								"file": fpath,
-								"hframes": clampi(int(vd.get("hframes", 1)), 1, 256),
-								"vframes": clampi(int(vd.get("vframes", 1)), 1, 256),
-								"fps": clampf(float(vd.get("fps", 8.0)), 0.2, 120.0),
-								"loop": bool(vd.get("loop", true))
-							}
+							clean_vars[str(vk)] = SpriteSequence.sanitize(vd)
 			nd["variants"] = clean_vars
 			var def_v := str(nd.get("default_variant", ""))
 			if (def_v.is_empty() or not clean_vars.has(def_v)) and not clean_vars.is_empty():
@@ -477,11 +592,14 @@ static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 				"particle_rate_max": clampi(int(kf.get("particle_rate_max", 24)), 1, 180),
 				"particle_color": str(kf.get("particle_color", "#64f4ff"))
 			}
+			if nd.kind == "particles":
+				nd.kpm_fx.particle_radius = clampf(float(kf.get("particle_radius", 44.0)), 0.0, 240.0)
+				nd.kpm_fx.particle_lifetime = clampf(float(kf.get("particle_lifetime", 1.15)), .1, 5.0)
 			clean_nodes.append(nd)
 	m["nodes"] = clean_nodes
 
 	# 3. Validate Interactive Pet Hitboxes (Click / Hover Zones on Pet)
-	m["hitboxes"] = _sanitize_hitboxes(m.get("hitboxes", []))
+	m["hitboxes"] = [] if m.get("hitboxes") is Array and m.hitboxes.is_empty() else _sanitize_hitboxes(m.get("hitboxes", []))
 
 	# 4. Validate Unlimited Custom Clips (tags + next_clip chaining + tracks)
 	var raw_clips = m.get("clips", {})
@@ -510,7 +628,7 @@ static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 
 	# 6. Validate Composable v2 Triggers (auto-migrate from legacy behavior if absent!)
 	if m.has("triggers") and (m["triggers"] is Array) and not (m["triggers"] as Array).is_empty():
-		m["triggers"] = _sanitize_triggers(m["triggers"])
+		m["triggers"] = _sanitize_triggers(m["triggers"], clean_clips)
 	else:
 		m["triggers"] = build_v2_triggers_from_legacy_behavior(m["behavior"], clean_clips)
 
@@ -556,9 +674,9 @@ static func _sanitize_hitboxes(raw_hbs: Variant) -> Array:
 			var h = raw_hbs[i]
 			if not (h is Dictionary):
 				continue
-			var hid := sanitize_slug(str(h.get("id", "zona_%d" % i)))
+			var hid := sanitize_slug(str(h.get("id", "zone_%d" % i)))
 			var shape := str(h.get("shape", "rect"))
-			if not (shape in ["rect", "circle"]):
+			if not (shape in ["rect", "circle", "bone_sphere"]):
 				shape = "rect"
 			var r = h.get("rect", [-40.0, -80.0, 80.0, 60.0])
 			var rect_clean := [-40.0, -80.0, 80.0, 60.0]
@@ -568,16 +686,23 @@ static func _sanitize_hitboxes(raw_hbs: Variant) -> Array:
 			var circ_clean := [0.0, -40.0, 36.0]
 			if c is Array and c.size() >= 3:
 				circ_clean = [float(c[0]), float(c[1]), maxf(4.0, float(c[2]))]
-			out.append({
+			var hb_entry := {
 				"id": hid,
 				"shape": shape,
 				"rect": rect_clean,
 				"circle": circ_clean,
 				"description": str(h.get("description", "")).substr(0, 140)
-			})
+			}
+			if not str(h.get("node_id", "")).strip_edges().is_empty():
+				hb_entry["node_id"] = sanitize_slug(str(h.node_id))
+			if shape == "bone_sphere" or h.has("bone"):
+				hb_entry["bone"] = str(h.get("bone", "Head")).substr(0, 80)
+				hb_entry["offset_3d"] = _vec3_arr(h.get("offset_3d", [0.0, 0.0, 0.0]), 0.0, 0.0, 0.0)
+				hb_entry["radius_m"] = clampf(float(h.get("radius_m", 0.16)), 0.02, 2.5)
+			out.append(hb_entry)
 	if out.is_empty():
-		out.append(make_default_hitbox("cabeza", [-42.0, -102.0, 84.0, 48.0]))
-		out.append(make_default_hitbox("cuerpo", [-48.0, -52.0, 96.0, 60.0]))
+		out.append(make_default_hitbox("head", [-42.0, -102.0, 84.0, 48.0]))
+		out.append(make_default_hitbox("body", [-48.0, -52.0, 96.0, 60.0]))
 	return out
 
 static func _sanitize_clip(cd: Dictionary) -> Dictionary:
@@ -607,6 +732,10 @@ static func _sanitize_clip(cd: Dictionary) -> Dictionary:
 	if not (interp in ["cubic", "linear", "nearest"]):
 		interp = "cubic"
 
+	var src := str(cd.get("source", "auto"))
+	if not (src in ["auto", "embedded", "builtin_humanoid", "vrma", "custom_3d"]):
+		src = "auto"
+
 	return {
 		"duration": clampf(float(cd.get("duration", 1.0)), 0.03, 120.0),
 		"loop": bool(cd.get("loop", false)),
@@ -615,10 +744,179 @@ static func _sanitize_clip(cd: Dictionary) -> Dictionary:
 		"next_clip": next_c,
 		"next_candidates": next_cands,
 		"impulses": cd.get("impulses", []) if (cd.get("impulses") is Array) else [],
-		"tracks": cd.get("tracks", {}) if (cd.get("tracks") is Dictionary) else {}
+		"tracks": cd.get("tracks", {}) if (cd.get("tracks") is Dictionary) else {},
+		"source": src,
+		"tracks_3d": _sanitize_tracks_3d(cd.get("tracks_3d", {}))
 	}
 
-static func _sanitize_triggers(raw_trigs: Array) -> Array:
+static func _sanitize_model_3d(raw_m3d: Variant) -> Dictionary:
+	var def := default_model_3d_block()
+	if not (raw_m3d is Dictionary):
+		return def
+	var d: Dictionary = raw_m3d
+	var fpath := str(d.get("file", "")).strip_edges()
+	if not fpath.is_empty() and not is_safe_rel_path(fpath):
+		fpath = ""
+	var fmt := str(d.get("format", "auto")).to_lower()
+	if not (fmt in ["auto", "glb", "vrm", "vrm_0", "vrm_1"]):
+		fmt = "auto"
+	var ext_clips: Array[String] = []
+	var raw_ec = d.get("external_clip_files", [])
+	if raw_ec is Array:
+		for i in range(mini((raw_ec as Array).size(), MAX_EXTERNAL_3D_CLIPS)):
+			var ef := str(raw_ec[i]).strip_edges()
+			if is_safe_rel_path(ef) and ef.get_extension().to_lower() in ["vrma", "glb"]:
+				ext_clips.append(ef)
+	var aliases := {}
+	if d.get("external_clip_aliases") is Dictionary:
+		for file in ext_clips:
+			var raw_names: Variant = d.external_clip_aliases.get(file)
+			if raw_names is Dictionary:
+				for key in raw_names.keys().slice(0, MAX_CLIPS):
+					if key is String and raw_names[key] is String:
+						aliases.get_or_add(file, {})[sanitize_slug(key)] = sanitize_slug(raw_names[key])
+	var hidden: Array[String] = []
+	if d.get("hidden_clips") is Array:
+		for id in d.hidden_clips.slice(0,MAX_CLIPS):
+			if id is String and id != "idle":
+				hidden.append(sanitize_slug(id))
+	return {
+		"hidden_clips": hidden,
+		"file": fpath,
+		"format": fmt,
+		"use_builtin_humanoid_clips": bool(d.get("use_builtin_humanoid_clips", true)),
+		"external_clip_files": ext_clips,
+		"external_clip_aliases": aliases,
+		"mtoon_outline_scale": clampf(float(d.get("mtoon_outline_scale", 1.0)), 0.0, 3.0),
+		"max_texture_size": clampi(int(d.get("max_texture_size", 2048)), 128, 4096)
+	}
+
+static func _sanitize_camera_3d(raw_cam: Variant) -> Dictionary:
+	var def := default_camera_3d_block()
+	if not (raw_cam is Dictionary):
+		return def
+	var d: Dictionary = raw_cam
+	var proj := str(d.get("projection", "perspective")).to_lower()
+	if not (proj in ["perspective", "orthogonal"]):
+		proj = "perspective"
+	return {
+		"projection": proj,
+		"fov_deg": clampf(float(d.get("fov_deg", 30.0)), 10.0, 90.0),
+		"ortho_size": clampf(float(d.get("ortho_size", 1.55)), 0.2, 12.0),
+		"position": _vec3_arr(d.get("position", [0.0, 1.05, 2.15]), 0.0, 1.05, 2.15),
+		"target": _vec3_arr(d.get("target", [0.0, 0.96, 0.0]), 0.0, 0.96, 0.0),
+		"supersampling": clampf(float(d.get("supersampling", 1.0)), 1.0, 1.5)
+	}
+
+static func _sanitize_lighting_3d(raw_lit: Variant) -> Dictionary:
+	var def := default_lighting_3d_block()
+	if not (raw_lit is Dictionary):
+		return def
+	var d: Dictionary = raw_lit
+	return {
+		"key_energy": clampf(float(d.get("key_energy", 1.15)), 0.0, 4.0),
+		"key_rot_deg": _vec3_arr(d.get("key_rot_deg", [-32.0, 28.0, 0.0]), -32.0, 28.0, 0.0),
+		"key_color": str(d.get("key_color", "#fffaf0")),
+		"ambient_color": str(d.get("ambient_color", "#d4e3ff")),
+		"ambient_energy": clampf(float(d.get("ambient_energy", 0.58)), 0.0, 3.0),
+		"ground_blob_shadow": bool(d.get("ground_blob_shadow", true))
+	}
+
+static func _sanitize_reactive_3d(raw_r3d: Variant) -> Dictionary:
+	var def := default_reactive_3d_block()
+	if not (raw_r3d is Dictionary):
+		return def
+	var d: Dictionary = raw_r3d
+	var la: Dictionary = d.get("look_at_cursor", {}) if (d.get("look_at_cursor") is Dictionary) else {}
+	var ik: Dictionary = d.get("procedural_desk_typing_ik", {}) if (d.get("procedural_desk_typing_ik") is Dictionary) else {}
+	var clean_chains: Array = []
+	var rchains = d.get("extra_spring_chains", [])
+	if rchains is Array:
+		for i in range(mini((rchains as Array).size(), MAX_SPRING_CHAINS_3D)):
+			var ch = rchains[i]
+			if ch is Dictionary and not str(ch.get("root_bone", "")).is_empty():
+				clean_chains.append({
+					"root_bone": str(ch["root_bone"]).substr(0, 80),
+					"end_bone": str(ch.get("end_bone", ch["root_bone"])).substr(0, 80),
+					"stiffness": clampf(float(ch.get("stiffness", 1.2)), 0.05, 8.0),
+					"drag": clampf(float(ch.get("drag", 0.35)), 0.0, 1.0),
+					"gravity": clampf(float(ch.get("gravity", 0.15)), 0.0, 4.0)
+				})
+	return {
+		"look_at_cursor": {
+			"enabled": bool(la.get("enabled", true)),
+			"influence": clampf(float(la.get("influence", 0.65)), 0.0, 1.0),
+			"max_yaw_deg": clampf(float(la.get("max_yaw_deg", 38.0)), 5.0, 85.0),
+			"max_pitch_deg": clampf(float(la.get("max_pitch_deg", 22.0)), 5.0, 65.0)
+		},
+		"window_drag_spring_force": clampf(float(d.get("window_drag_spring_force", 0.0045)), 0.0, 0.05),
+		"procedural_desk_typing_ik": {
+			"enabled": bool(ik.get("enabled", false)),
+			"desk_height_y": clampf(float(ik.get("desk_height_y", 0.84)), -1.0, 3.0),
+			"desk_forward_z": clampf(float(ik.get("desk_forward_z", 0.26)), -1.5, 1.5),
+			"spread_x": clampf(float(ik.get("spread_x", 0.15)), 0.02, 1.0),
+			"strike_depth": clampf(float(ik.get("strike_depth", 0.07)), 0.01, 0.4)
+		},
+		"extra_spring_chains": clean_chains
+	}
+
+static func _sanitize_tracks_3d(raw_t3d: Variant) -> Dictionary:
+	if not (raw_t3d is Dictionary):
+		return {"bones": {}, "expressions": {}}
+	var d: Dictionary = raw_t3d
+	var clean_bones := {}
+	if d.get("bones") is Dictionary:
+		var rb: Dictionary = d["bones"]
+		for bname in rb.keys():
+			var btr = rb[bname]
+			if not (btr is Dictionary):
+				continue
+			var cb := {}
+			if btr.get("rotation_quat") is Array:
+				var qlist: Array = []
+				for kf in btr["rotation_quat"]:
+					if kf is Array and kf.size() >= 2 and kf[1] is Array and (kf[1] as Array).size() >= 4:
+						var q := Quaternion(float(kf[1][0]), float(kf[1][1]), float(kf[1][2]), float(kf[1][3]))
+						# Re-normalizing unit quaternions every time the package is
+						# opened changes the last bits of otherwise unedited keys.
+						if not q.is_normalized():
+							q = q.normalized()
+						qlist.append([maxf(0.0, float(kf[0])), [q.x, q.y, q.z, q.w]])
+				if not qlist.is_empty():
+					cb["rotation_quat"] = qlist
+			if btr.get("position_3d") is Array:
+				var plist: Array = []
+				for kf in btr["position_3d"]:
+					if kf is Array and kf.size() >= 2 and kf[1] is Array and (kf[1] as Array).size() >= 3:
+						plist.append([maxf(0.0, float(kf[0])), [float(kf[1][0]), float(kf[1][1]), float(kf[1][2])]])
+				if not plist.is_empty():
+					cb["position_3d"] = plist
+			if btr.get("scale_3d") is Array:
+				var slist: Array = []
+				for kf in btr["scale_3d"]:
+					if kf is Array and kf.size() >= 2 and kf[1] is Array and (kf[1] as Array).size() >= 3:
+						slist.append([maxf(0.0, float(kf[0])), [float(kf[1][0]), float(kf[1][1]), float(kf[1][2])]])
+				if not slist.is_empty():
+					cb["scale_3d"] = slist
+			if not cb.is_empty():
+				clean_bones[str(bname)] = cb
+
+	var clean_exprs := {}
+	if d.get("expressions") is Dictionary:
+		var re: Dictionary = d["expressions"]
+		for ename in re.keys():
+			var earr = re[ename]
+			if earr is Array:
+				var elist: Array = []
+				for kf in earr:
+					if kf is Array and kf.size() >= 2:
+						elist.append([maxf(0.0, float(kf[0])), clampf(float(kf[1]), 0.0, 1.0)])
+				if not elist.is_empty():
+					clean_exprs[str(ename)] = elist
+
+	return {"bones": clean_bones, "expressions": clean_exprs}
+
+static func _sanitize_triggers(raw_trigs: Array, clips: Dictionary = {}) -> Array:
 	var out: Array = []
 	for i in range(mini(raw_trigs.size(), MAX_TRIGGERS)):
 		var tr = raw_trigs[i]
@@ -639,7 +937,7 @@ static func _sanitize_triggers(raw_trigs: Array) -> Array:
 
 		var pl: Dictionary = tr.get("play", {}) if (tr.get("play") is Dictionary) else {}
 		var clean_clips: Array[String] = []
-		var rclips = pl.get("clips", [])
+		var rclips = pl.get("clips", null)
 		if rclips is Array:
 			for c in rclips:
 				var sc := sanitize_slug(str(c)) if not str(c).strip_edges().is_empty() else ""
@@ -671,10 +969,24 @@ static func _sanitize_triggers(raw_trigs: Array) -> Array:
 				"lock_posture_until_finish": bool(pl.get("lock_posture_until_finish", false))
 			}
 		})
+		if ch == "posture" and ev_type != "state_poll":
+			# Existing illustrated packs marked short rest stories as "break".
+			# Keep all other locks strict, including milestones and landings.
+			var rest_story := ev_type in ["pet_click", "hitbox_click"] and not clean_clips.is_empty()
+			for clip_id in clean_clips:
+				rest_story = rest_story and "break" in clips.get(clip_id, {}).get("tags", [])
+			out.back().play.yield_to_typing = bool(pl.get("yield_to_typing", rest_story))
+		if ch == "posture" and ev_type == "state_poll":
+			for transition in ["enter_clip", "wake_clip"]:
+				var clip := str(pl.get(transition, "")).strip_edges()
+				if not clip.is_empty():
+					out.back().play[transition] = sanitize_slug(clip)
+			if out.back().play.has("enter_clip") and out.back().play.has("wake_clip") and pl.has("wake_match_sec"):
+				out.back().play.wake_match_sec = clampf(float(pl.wake_match_sec),0.0,120.0)
 	return out
 
 static func _sanitize_condition_node(node: Variant, depth: int) -> Dictionary:
-	if depth > 8 or not (node is Dictionary):
+	if depth > MAX_CONDITION_DEPTH or not (node is Dictionary):
 		return {"type": "always"}
 	var d: Dictionary = node
 	if d.has("op"):
@@ -714,6 +1026,8 @@ static func _sanitize_condition_node(node: Variant, depth: int) -> Dictionary:
 		res["zone_id"] = sanitize_slug(str(d["zone_id"]))
 	if d.has("tag"):
 		res["tag"] = sanitize_slug(str(d["tag"]))
+	if ctype == "pointer_distance" and d.has("origin"):
+		res["origin"] = _vec2_arr(d["origin"], 0, 0)
 	if d.has("hold_exit_sec"):
 		res["hold_exit_sec"] = clampf(float(d["hold_exit_sec"]), 0.0, 30.0)
 	return res
@@ -722,6 +1036,11 @@ static func _vec2_arr(v: Variant, dx: float, dy: float) -> Array:
 	if v is Array and v.size() >= 2:
 		return [float(v[0]), float(v[1])]
 	return [dx, dy]
+
+static func _vec3_arr(v: Variant, dx: float, dy: float, dz: float) -> Array:
+	if v is Array and v.size() >= 3:
+		return [float(v[0]), float(v[1]), float(v[2])]
+	return [dx, dy, dz]
 
 static func _int2_arr(v: Variant, dx: int, dy: int) -> Array:
 	if v is Array and v.size() >= 2:

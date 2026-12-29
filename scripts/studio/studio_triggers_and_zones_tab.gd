@@ -1,10 +1,17 @@
 class_name StudioTriggersAndZonesTab
 extends HSplitContainer
 
+const ManifestEdits := preload("res://scripts/studio/pet_manifest_edits.gd")
+
+const ConditionTree := preload("res://scripts/studio/condition_tree_editor.gd")
+
+signal before_change()
+signal condition_error(message: String)
 signal triggers_or_hitboxes_modified()
 signal hitbox_selected(hitbox_idx: int)
 signal request_focus_hitbox_tool()
 signal request_test_zone_click(zone_id: String)
+signal request_default_rules()
 
 var manifest: Dictionary = {}
 var behavior_ref: BehaviorEngine = null
@@ -15,6 +22,8 @@ var _updating_ui := false
 # Left Pane: Hitboxes Card + Triggers List Card
 var hitboxes_list: ItemList
 var hb_id_edit: LineEdit
+var hb_shape_opt: OptionButton
+var hb_anchor_opt: OptionButton
 var hb_x_spin: SpinBox
 var hb_y_spin: SpinBox
 var hb_w_spin: SpinBox
@@ -38,17 +47,28 @@ var ev_param1_lbl: Label
 var ev_param1_edit: LineEdit
 var ev_param2_lbl: Label
 var ev_param2_spin: SpinBox
+var ev_extra_row: HBoxContainer
+var ev_extra_label: Label
+var ev_button: OptionButton
+var ev_jitter: SpinBox
 
-var logic_op_opt: OptionButton
+var condition_tree: ConditionTree
+var logic_op_opt: OptionButton:
+	get: return condition_tree.root_operator
 var live_eval_lbl: Label
-var cond_rows_vbox: VBoxContainer
 var cond_json_edit: CodeEdit
 
 var play_mode_opt: OptionButton
 var play_clips_edit: LineEdit
 var add_clip_picker: OptionButton
 var play_fps_spin: SpinBox
+var play_blend_spin: SpinBox
 var play_lock_chk: CheckBox
+var yield_to_typing: CheckBox
+var transition_row: HFlowContainer
+var transition_pickers := {}
+var wake_match: SpinBox
+var pointer_wake := CheckBox.new()
 
 func _init() -> void:
 	split_offset = 300
@@ -70,7 +90,7 @@ func _process(_delta: float) -> void:
 	if selected_trigger_idx >= 0 and selected_trigger_idx < trs.size():
 		var tr: Dictionary = trs[selected_trigger_idx]
 		var ok := behavior_ref.evaluate_condition(tr.get("condition", {"type": "always"}), str(tr.get("id", "")))
-		live_eval_lbl.text = "● ACTIVO (TRUE)" if ok else "○ INACTIVO (FALSE)"
+		live_eval_lbl.text = "● ACTIVE (TRUE)" if ok else "○ INACTIVE (FALSE)"
 		live_eval_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_EMERALD if ok else StudioTheme.TEXT_MUTED)
 
 func _build_ui() -> void:
@@ -81,7 +101,7 @@ func _build_ui() -> void:
 	add_child(left)
 
 	# Card A: Interactive Pet Hitboxes
-	var c_hb := StudioTheme.make_card(left, "Zonas Click en Mascota (Hitboxes)", StudioTheme.ACCENT_MAGENTA, true)
+	var c_hb := StudioTheme.make_card(left, "Click Zones on Pet (Hitboxes)", StudioTheme.ACCENT_MAGENTA, true)
 
 	hitboxes_list = ItemList.new()
 	hitboxes_list.custom_minimum_size = Vector2(0, 84)
@@ -95,10 +115,10 @@ func _build_ui() -> void:
 	var hbb := HBoxContainer.new()
 	hbb.add_theme_constant_override("separation", 5)
 	c_hb.add_child(hbb)
-	_add_btn(hbb, "+ Zona", _add_new_hitbox)
-	var b_edit_canvas := _add_btn(hbb, "🔲 Lienzo", func() -> void: request_focus_hitbox_tool.emit())
-	b_edit_canvas.tooltip_text = "Activar herramienta Zona Click (H) para arrastrar o redimensionar en el visor"
-	var b_test_z := _add_btn(hbb, "👆 Probar", func() -> void:
+	_add_btn(hbb, "+ Zone", _add_new_hitbox)
+	var b_edit_canvas := _add_btn(hbb, "🔲 Canvas", func() -> void: request_focus_hitbox_tool.emit())
+	b_edit_canvas.tooltip_text = "Activate Zone Click Tool (H) to drag or resize in the viewer"
+	var b_test_z := _add_btn(hbb, "👆 Test", func() -> void:
 		var hbs: Array = manifest.get("hitboxes", [])
 		if selected_hitbox_idx >= 0 and selected_hitbox_idx < hbs.size():
 			request_test_zone_click.emit(str(hbs[selected_hitbox_idx]["id"]))
@@ -112,9 +132,23 @@ func _build_ui() -> void:
 	c_hb.add_child(id_row)
 	hb_id_edit = LineEdit.new()
 	hb_id_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	hb_id_edit.placeholder_text = "id_zona (ej: cabeza)"
+	hb_id_edit.placeholder_text = "zone_id (e.g.: head)"
 	hb_id_edit.text_changed.connect(func(_t: String) -> void: _on_hitbox_field_changed())
-	_add_lbl_w(id_row, "ID Zona:", hb_id_edit)
+	_add_lbl_w(id_row, "Zone ID:", hb_id_edit)
+
+	var shape_row := HBoxContainer.new()
+	c_hb.add_child(shape_row)
+	hb_shape_opt = OptionButton.new()
+	hb_shape_opt.add_item("Rectangle")
+	hb_shape_opt.add_item("Circle")
+	hb_shape_opt.item_selected.connect(func(_idx: int) -> void: _on_hitbox_field_changed())
+	shape_row.add_child(hb_shape_opt)
+	hb_anchor_opt = OptionButton.new()
+	hb_anchor_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	hb_anchor_opt.fit_to_longest_item = false
+	hb_anchor_opt.tooltip_text = "Local coordinates of the piece. The zone follows its rotation and movement."
+	hb_anchor_opt.item_selected.connect(func(_idx: int) -> void: _on_hitbox_field_changed())
+	shape_row.add_child(hb_anchor_opt)
 
 	var hbg := GridContainer.new()
 	hbg.columns = 4
@@ -133,9 +167,17 @@ func _build_ui() -> void:
 	_add_lbl_w(hbg, "H:", hb_h_spin)
 
 	# Card B: Reactive Trigger Rules
-	var c_tr_list := StudioTheme.make_card(left, "Reglas Reactivas (Triggers)", StudioTheme.ACCENT_CYAN, true)
+	var c_tr_list := StudioTheme.make_card(left, "Reactive Rules (Triggers)", StudioTheme.ACCENT_CYAN, true)
 	c_tr_list.get_parent().size_flags_vertical = Control.SIZE_EXPAND_FILL
 	c_tr_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pointer_wake.text = "Wake up on mouse movement"
+	pointer_wake.tooltip_text = "Reset inactivity timer with mouse anywhere on the desktop"
+	pointer_wake.toggled.connect(func(on: bool) -> void:
+		before_change.emit()
+		manifest.get_or_add("behavior",{}).wake_on_pointer_motion = on
+		triggers_or_hitboxes_modified.emit()
+	)
+	c_tr_list.add_child(pointer_wake)
 
 	triggers_list = ItemList.new()
 	triggers_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -151,22 +193,29 @@ func _build_ui() -> void:
 	c_tr_list.add_child(trb)
 
 	template_menu = MenuButton.new()
-	template_menu.text = "+ Receta ▾"
+	template_menu.text = "+ Recipe ▾"
 	template_menu.flat = false
 	StudioTheme.style_button(template_menu, "primary")
 	var pop := template_menu.get_popup()
 	pop.theme = StudioTheme.get_theme()
-	pop.add_item("⏱ Al pasar N seg inactivo → Postura", 0)
-	pop.add_item("🔢 Cada N teclas o clics → Acción", 1)
-	pop.add_item("🎯 Al hacer clic en Zona Hitbox → Acción", 2)
-	pop.add_item("🔗 Encadenar: Al terminar Anim A → Anim B", 3)
-	pop.add_item("⚡ Combo Booleano (KPM >= 120 AND Racha >= 30)", 4)
-	pop.add_item("💨 Al detener ráfaga de escritura (Suspiro)", 5)
-	pop.add_item("🍅 Pausa Pomodoro (Sesión >= 25 min AND Idle)", 6)
-	pop.id_pressed.connect(_add_trigger_recipe)
+	pop.add_item("⏱ After N seconds of inactivity → Pose", 0)
+	pop.add_item("🔢 Every N keypresses or clicks → Action", 1)
+	pop.add_item("🎯 On click in Hitbox Zone → Action", 2)
+	pop.add_item("🔗 Chain: After Anim A → Anim B", 3)
+	pop.add_item("⚡ Boolean Combo (KPM >= 120 AND Streak >= 30)", 4)
+	pop.add_item("💨 On stop of typing burst (Sigh)", 5)
+	pop.add_item("🍅 Pomodoro pause (Session >= 25 min AND Idle)", 6)
+	pop.add_separator()
+	pop.add_item("Add missing built-in reactions", 7)
+	pop.id_pressed.connect(func(id: int) -> void:
+		if id == 7:
+			request_default_rules.emit()
+		else:
+			_add_trigger_recipe(id)
+	)
 	trb.add_child(template_menu)
 
-	_add_btn(trb, "⎘ Duplicar", _duplicate_selected_trigger)
+	_add_btn(trb, "⎘ Duplicate", _duplicate_selected_trigger)
 	var b_del_tr := _add_btn(trb, "🗑", _delete_selected_trigger)
 	StudioTheme.style_button(b_del_tr, "danger")
 
@@ -182,26 +231,26 @@ func _build_ui() -> void:
 	rscroll.add_child(right)
 
 	# Card 0: Trigger Identity, Priority & Rate Limits
-	var c_meta := StudioTheme.make_card(right, "Identidad, Canal y Límites de Frecuencia", StudioTheme.ACCENT_CYAN, true)
+	var c_meta := StudioTheme.make_card(right, "Identity, Channel and Frequency Limits", StudioTheme.ACCENT_CYAN, true)
 
 	var rtop := HBoxContainer.new()
 	rtop.add_theme_constant_override("separation", 6)
 	c_meta.add_child(rtop)
 
 	tr_enabled_chk = CheckBox.new()
-	tr_enabled_chk.text = "Habilitado"
+	tr_enabled_chk.text = "Enabled"
 	tr_enabled_chk.toggled.connect(func(_b: bool) -> void: _on_trigger_meta_edited())
 	rtop.add_child(tr_enabled_chk)
 
 	tr_name_edit = LineEdit.new()
 	tr_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	tr_name_edit.placeholder_text = "Nombre descriptivo de la regla"
+	tr_name_edit.placeholder_text = "Descriptive rule name"
 	tr_name_edit.text_changed.connect(func(_t: String) -> void: _on_trigger_meta_edited())
 	rtop.add_child(tr_name_edit)
 
-	tr_prio_spin = _make_spin(-50, 500, 5, _on_trigger_meta_edited)
+	tr_prio_spin = _make_spin(-100, 1000, 1, _on_trigger_meta_edited)
 	tr_prio_spin.size_flags_horizontal = Control.SIZE_SHRINK_END
-	_add_lbl_w(rtop, "Prioridad:", tr_prio_spin)
+	_add_lbl_w(rtop, "Priority:", tr_prio_spin)
 
 	var rchan := HFlowContainer.new()
 	rchan.add_theme_constant_override("h_separation", 8)
@@ -212,29 +261,29 @@ func _build_ui() -> void:
 	for ch in ["action_auto", "posture", "action_a", "action_b"]:
 		tr_channel_opt.add_item(ch)
 	tr_channel_opt.item_selected.connect(func(_i: int) -> void: _on_trigger_meta_edited())
-	_add_lbl_w(rchan, "Canal:", tr_channel_opt)
+	_add_lbl_w(rchan, "Channel:", tr_channel_opt)
 
-	tr_cooldown_spin = _make_spin(0.0, 600.0, 0.05, _on_trigger_meta_edited)
+	tr_cooldown_spin = _make_spin(0.0, 3600.0, 0.001, _on_trigger_meta_edited)
 	tr_cooldown_spin.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_add_lbl_w(rchan, "Enfriamiento (s):", tr_cooldown_spin)
+	_add_lbl_w(rchan, "Cooling (s):", tr_cooldown_spin)
 
 	tr_once_sess_chk = CheckBox.new()
-	tr_once_sess_chk.text = "1× Sesión"
+	tr_once_sess_chk.text = "1× Session"
 	tr_once_sess_chk.toggled.connect(func(_b: bool) -> void: _on_trigger_meta_edited())
 	rchan.add_child(tr_once_sess_chk)
 
 	tr_once_day_chk = CheckBox.new()
-	tr_once_day_chk.text = "1× Día"
+	tr_once_day_chk.text = "1× Day"
 	tr_once_day_chk.toggled.connect(func(_b: bool) -> void: _on_trigger_meta_edited())
 	rchan.add_child(tr_once_day_chk)
 
 	# Card 1: Event Selector
-	var c_ev := StudioTheme.make_card(right, "1. Evento Disparador (Cuándo evaluar)", StudioTheme.ACCENT_AMBER, true)
+	var c_ev := StudioTheme.make_card(right, "1. Trigger Event (When to evaluate)", StudioTheme.ACCENT_AMBER, true)
 
 	var erow := HBoxContainer.new()
 	erow.add_theme_constant_override("separation", 6)
 	c_ev.add_child(erow)
-	_add_lbl_w(erow, "Evento:", null)
+	_add_lbl_w(erow, "Event:", null)
 
 	ev_type_opt = OptionButton.new()
 	ev_type_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -266,43 +315,45 @@ func _build_ui() -> void:
 	ev_param2_spin.size_flags_horizontal = Control.SIZE_SHRINK_END
 	ev_params_box.add_child(ev_param2_spin)
 
+	ev_extra_row = HBoxContainer.new()
+	c_ev.add_child(ev_extra_row)
+	ev_extra_label = Label.new()
+	ev_extra_label.add_theme_font_size_override("font_size", 11)
+	ev_extra_row.add_child(ev_extra_label)
+	ev_button = OptionButton.new()
+	ev_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	ev_button.item_selected.connect(func(_idx: int) -> void: _on_event_params_edited())
+	ev_extra_row.add_child(ev_button)
+	ev_jitter = _make_spin(0, 100000, 0.001, _on_event_params_edited)
+	ev_extra_row.add_child(ev_jitter)
+
 	# Card 2: Boolean Condition Tree (AND / OR / NOT)
-	var c_cond := StudioTheme.make_card(right, "2. Condiciones Lógicas Componibles (AND / OR / NOT)", StudioTheme.ACCENT_AMBER, true)
+	var c_cond := StudioTheme.make_card(right, "2. Composable Logical Conditions (AND / OR / NOT)", StudioTheme.ACCENT_AMBER, true)
 
 	var lbar := HBoxContainer.new()
 	lbar.add_theme_constant_override("separation", 6)
 	c_cond.add_child(lbar)
 
-	logic_op_opt = OptionButton.new()
-	logic_op_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	logic_op_opt.add_item("Siempre (sin condición extra)", 0)
-	logic_op_opt.add_item("AND — Todas deben cumplirse", 1)
-	logic_op_opt.add_item("OR — Al menos una se cumple", 2)
-	logic_op_opt.add_item("NOT — Invertir condición", 3)
-	logic_op_opt.item_selected.connect(func(_i: int) -> void: _on_logic_combinator_changed())
-	lbar.add_child(logic_op_opt)
-
-	_add_btn(lbar, "+ Condición", _add_condition_clause)
+	condition_tree = ConditionTree.new()
+	condition_tree.edited.connect(_apply_condition)
+	condition_tree.invalid.connect(func(reason: String) -> void: condition_error.emit(reason))
+	c_cond.add_child(condition_tree)
 
 	live_eval_lbl = Label.new()
 	live_eval_lbl.text = "—"
 	live_eval_lbl.add_theme_font_size_override("font_size", 11)
 	lbar.add_child(live_eval_lbl)
 
-	cond_rows_vbox = VBoxContainer.new()
-	cond_rows_vbox.add_theme_constant_override("separation", 5)
-	c_cond.add_child(cond_rows_vbox)
-
 	var cj_hdr := HBoxContainer.new()
 	cj_hdr.add_theme_constant_override("separation", 6)
 	c_cond.add_child(cj_hdr)
 	var cjl := Label.new()
-	cjl.text = "Subárbol JSON (permite anidación libre A AND (B OR NOT C)):"
+	cjl.text = "JSON expression"
 	cjl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	cjl.add_theme_font_size_override("font_size", 10)
 	cjl.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	cj_hdr.add_child(cjl)
-	_add_btn(cj_hdr, "✔ Aplicar JSON", _apply_raw_condition_json)
+	_add_btn(cj_hdr, "✔ Apply JSON", _apply_raw_condition_json)
 
 	cond_json_edit = CodeEdit.new()
 	cond_json_edit.custom_minimum_size = Vector2(0, 74)
@@ -310,7 +361,7 @@ func _build_ui() -> void:
 	c_cond.add_child(cond_json_edit)
 
 	# Card 3: Target Animation Execution
-	var c_play := StudioTheme.make_card(right, "3. Animaciones a Reproducir", StudioTheme.ACCENT_EMERALD, true)
+	var c_play := StudioTheme.make_card(right, "3. Animations to Play", StudioTheme.ACCENT_EMERALD, true)
 
 	var prow1 := HBoxContainer.new()
 	prow1.add_theme_constant_override("separation", 6)
@@ -321,7 +372,7 @@ func _build_ui() -> void:
 	play_mode_opt.add_item("round_robin")
 	play_mode_opt.add_item("random")
 	play_mode_opt.item_selected.connect(func(_i: int) -> void: _on_play_block_edited())
-	_add_lbl_w(prow1, "Selección:", play_mode_opt)
+	_add_lbl_w(prow1, "Selection:", play_mode_opt)
 
 	add_clip_picker = OptionButton.new()
 	add_clip_picker.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -340,7 +391,7 @@ func _build_ui() -> void:
 
 	play_clips_edit = LineEdit.new()
 	play_clips_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	play_clips_edit.placeholder_text = "Lista de clips separados por coma (ej: tap_left, tap_right)"
+	play_clips_edit.placeholder_text = "List of clips separated by comma (e.g: tap_left, tap_right)"
 	play_clips_edit.text_changed.connect(func(_t: String) -> void: _on_play_block_edited())
 	c_play.add_child(play_clips_edit)
 
@@ -349,19 +400,44 @@ func _build_ui() -> void:
 	prow2.add_theme_constant_override("v_separation", 5)
 	c_play.add_child(prow2)
 
-	play_fps_spin = _make_spin(8, 120, 2, _on_play_block_edited)
+	play_fps_spin = _make_spin(8, 120, 1, _on_play_block_edited)
 	play_fps_spin.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
-	_add_lbl_w(prow2, "FPS Objetivo:", play_fps_spin)
+	_add_lbl_w(prow2, "Target FPS:", play_fps_spin)
+	play_blend_spin = _make_spin(0, 3, 0.001, _on_play_block_edited)
+	play_blend_spin.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN
+	_add_lbl_w(prow2, "Mix (s)", play_blend_spin)
 
 	play_lock_chk = CheckBox.new()
-	play_lock_chk.text = "Retener postura hasta completar cadena"
-	play_lock_chk.toggled.connect(func(_b: bool) -> void: _on_play_block_edited())
+	play_lock_chk.text = "Finish chain"
+	play_lock_chk.tooltip_text = "Keep the pose until its last clip finishes."
+	play_lock_chk.toggled.connect(func(on: bool) -> void:
+		yield_to_typing.disabled = not on
+		_on_play_block_edited())
 	prow2.add_child(play_lock_chk)
+	yield_to_typing = CheckBox.new()
+	yield_to_typing.text = "Yield to typing"
+	yield_to_typing.tooltip_text = "Allow a second key within 2.2 seconds to interrupt the chain."
+	yield_to_typing.toggled.connect(func(_on: bool) -> void: _on_play_block_edited())
+	prow2.add_child(yield_to_typing)
+	transition_row = HFlowContainer.new()
+	c_play.add_child(transition_row)
+	for key in ["enter_clip", "wake_clip"]:
+		var picker := OptionButton.new()
+		picker.fit_to_longest_item = false
+		picker.custom_minimum_size.x = 140
+		picker.tooltip_text = "Clip without loop preceding the pose" if key == "enter_clip" else "Clip on return from keyboard or mouse activity"
+		picker.item_selected.connect(func(_i: int) -> void: _on_play_block_edited())
+		transition_pickers[key] = picker
+		_add_lbl_w(transition_row, "On entry" if key == "enter_clip" else "On wake", picker)
+	wake_match = _make_spin(0,120,.001,_on_play_block_edited)
+	wake_match.tooltip_text = "Second of wake matching entry start. Reduced to zero upon entry completion."
+	_add_lbl_w(transition_row, "Join (s)", wake_match)
 
 # ---------------------------------------------------------------------------
 # Refresh & Bidirectional Sync with manifest.hitboxes & manifest.triggers
 # ---------------------------------------------------------------------------
 func refresh_all() -> void:
+	pointer_wake.set_pressed_no_signal(manifest.get("behavior",{}).get("wake_on_pointer_motion",false))
 	_refresh_hitboxes_list()
 	_refresh_hitbox_fields()
 	_refresh_triggers_list()
@@ -378,8 +454,9 @@ func _refresh_hitboxes_list() -> void:
 	var hbs: Array = manifest.get("hitboxes", [])
 	for i in range(hbs.size()):
 		var hb: Dictionary = hbs[i]
-		var r: Array = hb.get("rect", [0, 0, 64, 64])
-		hitboxes_list.add_item("🎯 %s  (%d×%d px)" % [str(hb["id"]), int(r[2]), int(r[3])])
+		var rect := PetSchema.Zone2D.bounds(hb)
+		var size := "Ø %d" % rect.size.x if hb.get("shape") == "circle" else "%d×%d" % [rect.size.x,rect.size.y]
+		hitboxes_list.add_item("%s · %s px" % [str(hb.id),size])
 	if selected_hitbox_idx >= 0 and selected_hitbox_idx < hbs.size():
 		hitboxes_list.select(selected_hitbox_idx)
 
@@ -389,12 +466,26 @@ func _refresh_hitbox_fields() -> void:
 		return
 	_updating_ui = true
 	var hb: Dictionary = hbs[selected_hitbox_idx]
-	hb_id_edit.text = str(hb.get("id", "zona"))
-	var r: Array = hb.get("rect", [-40, -80, 80, 60])
-	hb_x_spin.value = float(r[0])
-	hb_y_spin.value = float(r[1])
-	hb_w_spin.value = float(r[2])
-	hb_h_spin.value = float(r[3])
+	hb_id_edit.text = str(hb.get("id", "zone"))
+	var rect := PetSchema.Zone2D.bounds(hb)
+	var circle: bool = hb.get("shape") == "circle"
+	hb_shape_opt.get_parent().visible = manifest.get("rig_mode", "2d") == "2d"
+	hb_shape_opt.select(1 if circle else 0)
+	hb_anchor_opt.clear()
+	hb_anchor_opt.add_item("Root")
+	hb_anchor_opt.set_item_metadata(0, "")
+	for part in manifest.get("nodes", []):
+		var idx := hb_anchor_opt.item_count
+		hb_anchor_opt.add_item(part.id)
+		hb_anchor_opt.set_item_metadata(idx, part.id)
+		if part.id == hb.get("node_id", ""):
+			hb_anchor_opt.select(idx)
+	hb_x_spin.value = rect.position.x
+	hb_y_spin.value = rect.position.y
+	hb_w_spin.value = rect.size.x
+	hb_h_spin.value = rect.size.y
+	hb_h_spin.editable = not circle
+	hb_w_spin.tooltip_text = "Diameter in local pixels" if circle else "Width"
 	_updating_ui = false
 
 func _on_hitbox_field_changed() -> void:
@@ -404,16 +495,44 @@ func _on_hitbox_field_changed() -> void:
 	if selected_hitbox_idx < 0 or selected_hitbox_idx >= hbs.size():
 		return
 	var hb: Dictionary = hbs[selected_hitbox_idx]
-	hb["id"] = PetSchema.sanitize_slug(hb_id_edit.text)
-	hb["rect"] = [hb_x_spin.value, hb_y_spin.value, hb_w_spin.value, hb_h_spin.value]
+	before_change.emit()
+	var old_id := str(hb.id)
+	var new_id := PetSchema.sanitize_slug(hb_id_edit.text)
+	if new_id != old_id and not hb_id_edit.text.strip_edges().is_empty():
+		hb.id = new_id
+		for rule in manifest.get("triggers", []):
+			if rule.event.get("zone_id") == old_id:
+				rule.event.zone_id = new_id
+			_rename_zone_condition(rule.get("condition", {}),old_id,new_id)
+	if hb_shape_opt.get_parent().visible:
+		hb.shape = "circle" if hb_shape_opt.selected == 1 else "rect"
+		if hb_anchor_opt.selected > 0:
+			hb.node_id = str(hb_anchor_opt.get_item_metadata(hb_anchor_opt.selected))
+		else:
+			hb.erase("node_id")
+		hb_h_spin.editable = hb.shape != "circle"
+		if hb.shape == "circle":
+			hb_h_spin.set_value_no_signal(hb_w_spin.value)
+	PetSchema.Zone2D.set_bounds(hb, Rect2(hb_x_spin.value,hb_y_spin.value,hb_w_spin.value,hb_h_spin.value))
 	_refresh_hitboxes_list()
 	triggers_or_hitboxes_modified.emit()
+
+func _rename_zone_condition(cond: Dictionary, old_id: String, new_id: String) -> void:
+	if cond.get("type") == "mouse_in_hitbox":
+		for key in ["zone_id", "value"]:
+			if cond.get(key) == old_id:
+				cond[key] = new_id
+	if cond.has("condition"):
+		_rename_zone_condition(cond.condition, old_id, new_id)
+	for child in cond.get("conditions", []):
+		_rename_zone_condition(child,old_id,new_id)
 
 func _add_new_hitbox() -> void:
 	if not (manifest.get("hitboxes") is Array):
 		manifest["hitboxes"] = []
 	var hbs: Array = manifest["hitboxes"]
-	var nid := "zona_%d" % (hbs.size() + 1)
+	var nid := "zone_%d" % (hbs.size() + 1)
+	before_change.emit()
 	hbs.append(PetSchema.make_default_hitbox(nid, [-36.0, -72.0, 72.0, 52.0]))
 	selected_hitbox_idx = hbs.size() - 1
 	refresh_all()
@@ -424,19 +543,26 @@ func _delete_selected_hitbox() -> void:
 	var hbs: Array = manifest.get("hitboxes", [])
 	if hbs.size() <= 1 or selected_hitbox_idx < 0 or selected_hitbox_idx >= hbs.size():
 		return
-	hbs.remove_at(selected_hitbox_idx)
+	before_change.emit()
+	ManifestEdits.remove_zone(manifest,selected_hitbox_idx)
 	selected_hitbox_idx = maxi(0, selected_hitbox_idx - 1)
 	refresh_all()
 	triggers_or_hitboxes_modified.emit()
 
 func _refresh_clip_picker() -> void:
 	add_clip_picker.clear()
-	add_clip_picker.add_item("+ Añadir clip existente...", 0)
+	add_clip_picker.add_item("+ Add existing clip...", 0)
+	for picker in transition_pickers.values():
+		picker.clear()
+		picker.add_item("No transition")
 	var clips: Dictionary = manifest.get("clips", {})
 	var keys := clips.keys()
 	keys.sort()
 	for i in range(keys.size()):
 		add_clip_picker.add_item(str(keys[i]), i + 1)
+		if not clips[keys[i]].get("loop", false):
+			for picker in transition_pickers.values():
+				picker.add_item(str(keys[i]))
 
 func _refresh_triggers_list() -> void:
 	triggers_list.clear()
@@ -473,7 +599,7 @@ func _refresh_trigger_inspector() -> void:
 	_populate_event_param_widgets(ev)
 
 	var cond: Dictionary = tr.get("condition", {"type": "always"})
-	_populate_condition_builder(cond)
+	condition_tree.bind(cond, manifest)
 	cond_json_edit.text = JSON.stringify(cond, "  ")
 
 	var pl: Dictionary = tr.get("play", {})
@@ -481,7 +607,19 @@ func _refresh_trigger_inspector() -> void:
 	play_mode_opt.select(maxi(0, pmodes.find(str(pl.get("mode", "single")))))
 	play_clips_edit.text = ", ".join(PackedStringArray(pl.get("clips", [])))
 	play_fps_spin.value = float(pl.get("target_fps", 60))
+	play_blend_spin.value = float(pl.get("blend_sec", 0.15 if ch == "posture" else 0.03))
 	play_lock_chk.button_pressed = bool(pl.get("lock_posture_until_finish", false))
+	yield_to_typing.set_pressed_no_signal(pl.get("yield_to_typing", false))
+	yield_to_typing.disabled = not play_lock_chk.button_pressed
+	for key in transition_pickers:
+		var picker: OptionButton = transition_pickers[key]
+		picker.select(0)
+		for i in range(1, picker.item_count):
+			if picker.get_item_text(i) == pl.get(key, ""):
+				picker.select(i)
+				break
+	wake_match.set_value_no_signal(float(pl.get("wake_match_sec",0.0)))
+	wake_match.editable = pl.has("enter_clip") and pl.has("wake_clip")
 	_updating_ui = false
 
 func _populate_event_param_widgets(ev: Dictionary) -> void:
@@ -490,52 +628,72 @@ func _populate_event_param_widgets(ev: Dictionary) -> void:
 	ev_param1_lbl.visible = false
 	ev_param1_edit.visible = false
 	ev_param2_lbl.visible = false
+	ev_param2_spin.step = 0.001 if et == "periodic_timer" else 1.0
 	ev_param2_spin.visible = false
+	ev_extra_row.visible = et in ["periodic_timer", "hitbox_click", "global_mouse_click", "pet_click"]
+	ev_button.visible = et != "periodic_timer"
+	ev_jitter.visible = et == "periodic_timer"
+	if ev_extra_row.visible and ev_button.visible:
+		ev_extra_label.text = "Button"
+		ev_button.clear()
+		var buttons := ["left", "middle", "any"]
+		if et == "global_mouse_click":
+			buttons.append_array(["right", "extra"])
+		else:
+			buttons.append("double_left")
+		var current := str(ev.get("button", "left"))
+		if not current in buttons:
+			buttons.append(current)
+		for key in buttons:
+			ev_button.add_item(key)
+		ev_button.select(buttons.find(current))
+	tr_channel_opt.disabled = et == "state_poll" and tr_channel_opt.selected == 1
+	tr_channel_opt.tooltip_text = "Continuous rules select a pose on entry." if et == "state_poll" else ""
+	play_lock_chk.visible = et != "state_poll" and tr_channel_opt.selected == 1
+	yield_to_typing.visible = play_lock_chk.visible
+	transition_row.visible = et == "state_poll"
 	match et:
 		"hitbox_click", "hitbox_hover_enter", "hitbox_hover_exit":
-			ev_param1_lbl.text = "ID de Zona:"
+			ev_param1_lbl.text = "Zone ID:"
 			ev_param1_lbl.visible = true
 			ev_param1_edit.visible = true
-			ev_param1_edit.placeholder_text = "cabeza"
-			ev_param1_edit.text = str(ev.get("zone_id", "cabeza"))
+			ev_param1_edit.placeholder_text = "head"
+			ev_param1_edit.text = str(ev.get("zone_id", "head"))
 		"anim_finished":
-			ev_param1_lbl.text = "Al terminar clip:"
+			ev_param1_lbl.text = "On clip end:"
 			ev_param1_lbl.visible = true
 			ev_param1_edit.visible = true
 			ev_param1_edit.placeholder_text = "anim_05"
 			ev_param1_edit.text = str(ev.get("clip", ""))
 		"counter_every_n":
-			ev_param1_lbl.text = "Contador:"
+			ev_param1_lbl.text = "Counter:"
 			ev_param1_lbl.visible = true
 			ev_param1_edit.visible = true
 			ev_param1_edit.placeholder_text = "keys_today / clicks_today"
 			ev_param1_edit.text = str(ev.get("metric", "keys_today"))
-			ev_param2_lbl.text = "Cada N:"
+			ev_param2_lbl.text = "Every N:"
 			ev_param2_lbl.visible = true
 			ev_param2_spin.visible = true
 			ev_param2_spin.value = float(ev.get("every_n", 100))
 		"counter_reached":
-			ev_param1_lbl.text = "Contador:"
+			ev_param1_lbl.text = "Counter:"
 			ev_param1_lbl.visible = true
 			ev_param1_edit.visible = true
 			ev_param1_edit.placeholder_text = "keys_today / clicks_today"
 			ev_param1_edit.text = str(ev.get("metric", "keys_today"))
-			ev_param2_lbl.text = "Meta N:"
+			ev_param2_lbl.text = "Target N:"
 			ev_param2_lbl.visible = true
 			ev_param2_spin.visible = true
 			ev_param2_spin.value = float(ev.get("target", 1000))
 		"periodic_timer":
-			ev_param2_lbl.text = "Intervalo (seg):"
+			ev_param2_lbl.text = "Interval (s):"
 			ev_param2_lbl.visible = true
 			ev_param2_spin.visible = true
 			ev_param2_spin.value = float(ev.get("every_sec", 4.5))
-		"global_mouse_click", "pet_click":
-			ev_param1_lbl.text = "Botón (left / right / any):"
-			ev_param1_lbl.visible = true
-			ev_param1_edit.visible = true
-			ev_param1_edit.text = str(ev.get("button", "left"))
+			ev_extra_label.text = "Variation ± (s)"
+			ev_jitter.value = float(ev.get("jitter_sec", 1.5))
 		"typing_streak_ended":
-			ev_param2_lbl.text = "Mínimo teclas en ráfaga:"
+			ev_param2_lbl.text = "Minimum keys in burst:"
 			ev_param2_lbl.visible = true
 			ev_param2_spin.visible = true
 			ev_param2_spin.value = float(ev.get("min_keys", 15))
@@ -549,26 +707,42 @@ func _on_event_type_changed() -> void:
 	if tr.is_empty():
 		return
 	var et := PetSchema.VALID_TRIGGER_EVENTS[ev_type_opt.selected]
+	before_change.emit()
 	tr["event"] = {"type": et}
+	if et == "state_poll":
+		tr.channel = "posture"
+		tr_channel_opt.select(1)
+	else:
+		for key in transition_pickers:
+			tr.play.erase(key)
+			transition_pickers[key].select(0)
+		tr.play.erase("wake_match_sec")
+		wake_match.set_value_no_signal(0)
+		wake_match.editable = false
 	_updating_ui = true
 	_populate_event_param_widgets(tr["event"])
 	_updating_ui = false
-	_on_event_params_edited()
+	_on_event_params_edited(false)
 
-func _on_event_params_edited() -> void:
+func _on_event_params_edited(remember := true) -> void:
 	if _updating_ui:
 		return
 	var tr := _current_trigger()
 	if tr.is_empty():
 		return
 	var et := PetSchema.VALID_TRIGGER_EVENTS[ev_type_opt.selected]
-	var ev := {"type": et}
+	if remember:
+		before_change.emit()
+	var ev: Dictionary = tr.event.duplicate(true)
+	ev.type = et
 	match et:
 		"hitbox_click", "hitbox_hover_enter", "hitbox_hover_exit":
-			ev["zone_id"] = PetSchema.sanitize_slug(ev_param1_edit.text)
-			ev["button"] = "left"
+			var zone := ev_param1_edit.text.strip_edges()
+			ev["zone_id"] = "*" if zone in ["","*"] else PetSchema.sanitize_slug(zone)
+			if et == "hitbox_click":
+				ev.button = ev_button.get_item_text(ev_button.selected)
 		"anim_finished":
-			ev["clip"] = PetSchema.sanitize_slug(ev_param1_edit.text)
+			ev["clip"] = "*" if ev_param1_edit.text.strip_edges() in ["","*"] else PetSchema.sanitize_slug(ev_param1_edit.text)
 		"counter_every_n":
 			ev["metric"] = ev_param1_edit.text.strip_edges() if not ev_param1_edit.text.strip_edges().is_empty() else "keys_today"
 			ev["every_n"] = maxi(1, int(ev_param2_spin.value))
@@ -576,11 +750,10 @@ func _on_event_params_edited() -> void:
 			ev["metric"] = ev_param1_edit.text.strip_edges() if not ev_param1_edit.text.strip_edges().is_empty() else "keys_today"
 			ev["target"] = maxi(1, int(ev_param2_spin.value))
 		"periodic_timer":
-			var s := maxf(0.5, ev_param2_spin.value)
-			ev["every_sec"] = s
-			ev["jitter_sec"] = snappedf(minf(2.0, s * 0.35), 0.1)
+			ev["every_sec"] = maxf(0.4, ev_param2_spin.value)
+			ev["jitter_sec"] = ev_jitter.value
 		"global_mouse_click", "pet_click":
-			ev["button"] = ev_param1_edit.text.strip_edges() if not ev_param1_edit.text.strip_edges().is_empty() else "left"
+			ev["button"] = ev_button.get_item_text(ev_button.selected)
 		"typing_streak_ended":
 			ev["min_keys"] = maxi(2, int(ev_param2_spin.value))
 	tr["event"] = ev
@@ -590,149 +763,26 @@ func _on_event_params_edited() -> void:
 # ---------------------------------------------------------------------------
 # Visual Boolean Clauses Builder (AND / OR / NOT)
 # ---------------------------------------------------------------------------
-func _populate_condition_builder(cond: Dictionary) -> void:
-	for ch in cond_rows_vbox.get_children():
-		ch.queue_free()
-
-	var clauses: Array = []
-	if cond.has("op"):
-		var op := str(cond["op"]).to_upper()
-		if op == "OR":
-			logic_op_opt.select(2)
-			clauses = cond.get("conditions", [])
-		elif op == "NOT":
-			logic_op_opt.select(3)
-			clauses = [cond.get("condition", {"type": "idle_time", "cmp": ">=", "value": 30.0})]
-		else:
-			logic_op_opt.select(1)
-			clauses = cond.get("conditions", [])
-	elif str(cond.get("type", "always")) == "always":
-		logic_op_opt.select(0)
-	else:
-		logic_op_opt.select(1)
-		clauses = [cond]
-
-	for i in range(clauses.size()):
-		if not (clauses[i] is Dictionary) or clauses[i].has("op"):
-			continue
-		_build_clause_row(clauses, i)
-
-func _build_clause_row(clauses: Array, idx: int) -> void:
-	var cl: Dictionary = clauses[idx]
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 5)
-	cond_rows_vbox.add_child(row)
-
-	var t_opt := OptionButton.new()
-	var cur_t := str(cl.get("type", "idle_time"))
-	var sel_t := 0
-	for i in range(PetSchema.VALID_CONDITION_TYPES.size()):
-		var ct := PetSchema.VALID_CONDITION_TYPES[i]
-		t_opt.add_item(ct, i)
-		if ct == cur_t:
-			sel_t = i
-	t_opt.select(sel_t)
-	row.add_child(t_opt)
-
-	var c_opt := OptionButton.new()
-	var cur_c := str(cl.get("cmp", ">="))
-	var sel_c := 0
-	for i in range(PetSchema.VALID_COMPARISONS.size()):
-		var cp := PetSchema.VALID_COMPARISONS[i]
-		c_opt.add_item(cp, i)
-		if cp == cur_c:
-			sel_c = i
-	c_opt.select(sel_c)
-	row.add_child(c_opt)
-
-	var v_ed := LineEdit.new()
-	v_ed.text = str(cl.get("value", 30))
-	v_ed.custom_minimum_size = Vector2(72, 0)
-	v_ed.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(v_ed)
-
-	var apply_fn := func() -> void:
-		var chosen_t := PetSchema.VALID_CONDITION_TYPES[t_opt.selected]
-		var chosen_c := PetSchema.VALID_COMPARISONS[c_opt.selected]
-		var raw_txt := v_ed.text.strip_edges()
-		var val: Variant = float(raw_txt) if raw_txt.is_valid_float() else raw_txt
-		cl["type"] = chosen_t
-		cl["cmp"] = chosen_c
-		cl["value"] = val
-		_commit_clauses_to_trigger(clauses)
-
-	t_opt.item_selected.connect(func(_i: int) -> void: apply_fn.call())
-	c_opt.item_selected.connect(func(_i: int) -> void: apply_fn.call())
-	v_ed.text_changed.connect(func(_s: String) -> void: apply_fn.call())
-
-	var b_rm := _add_btn(row, "🗑", func() -> void:
-		clauses.remove_at(idx)
-		_commit_clauses_to_trigger(clauses)
-		_refresh_trigger_inspector()
-	)
-	StudioTheme.style_button(b_rm, "danger")
-
-func _on_logic_combinator_changed() -> void:
-	if _updating_ui:
-		return
+func _apply_condition(expression: Dictionary) -> void:
 	var tr := _current_trigger()
-	if tr.is_empty():
+	if tr.is_empty() or tr.get("condition") == expression:
 		return
-	if logic_op_opt.selected == 0:
-		tr["condition"] = {"type": "always"}
-	else:
-		var cur_clauses := _extract_flat_clauses(tr.get("condition", {}))
-		if cur_clauses.is_empty():
-			cur_clauses = [{"type": "idle_time", "cmp": ">=", "value": 30.0}]
-		_commit_clauses_to_trigger(cur_clauses)
-	_refresh_trigger_inspector()
-	triggers_or_hitboxes_modified.emit()
-
-func _add_condition_clause() -> void:
-	var tr := _current_trigger()
-	if tr.is_empty():
-		return
-	if logic_op_opt.selected == 0:
-		logic_op_opt.select(1)
-	var clauses := _extract_flat_clauses(tr.get("condition", {}))
-	clauses.append({"type": "kpm", "cmp": ">=", "value": 60.0})
-	_commit_clauses_to_trigger(clauses)
-	_refresh_trigger_inspector()
-
-func _extract_flat_clauses(cond: Dictionary) -> Array:
-	if cond.has("op"):
-		if str(cond["op"]) == "NOT":
-			return [cond.get("condition", {"type": "idle_time", "cmp": ">=", "value": 30.0})]
-		return (cond.get("conditions", []) as Array).duplicate(true)
-	if str(cond.get("type", "always")) == "always":
-		return []
-	return [cond.duplicate(true)]
-
-func _commit_clauses_to_trigger(clauses: Array) -> void:
-	var tr := _current_trigger()
-	if tr.is_empty():
-		return
-	var sel := logic_op_opt.selected
-	if sel == 0 or clauses.is_empty():
-		tr["condition"] = {"type": "always"}
-	elif sel == 3:
-		tr["condition"] = {"op": "NOT", "condition": clauses[0]}
-	elif sel == 2:
-		tr["condition"] = {"op": "OR", "conditions": clauses}
-	else:
-		tr["condition"] = clauses[0] if clauses.size() == 1 else {"op": "AND", "conditions": clauses}
-	cond_json_edit.text = JSON.stringify(tr["condition"], "  ")
+	before_change.emit()
+	tr.condition = expression
+	cond_json_edit.text = JSON.stringify(expression, "  ")
 	triggers_or_hitboxes_modified.emit()
 
 func _apply_raw_condition_json() -> void:
-	var tr := _current_trigger()
-	if tr.is_empty():
+	var json := JSON.new()
+	if json.parse(cond_json_edit.text) != OK:
+		condition_error.emit("Condition, line %d · %s" % [json.get_error_line() + 1, json.get_error_message()])
 		return
-	var parsed = JSON.parse_string(cond_json_edit.text)
-	if parsed is Dictionary:
-		tr["condition"] = PetSchema._sanitize_condition_node(parsed, 0)
-		_refresh_trigger_inspector()
-		triggers_or_hitboxes_modified.emit()
+	var reason := PetPackIO.ManifestAudit.check_condition(json.data)
+	if not reason.is_empty():
+		condition_error.emit(reason)
+		return
+	_apply_condition(PetSchema._sanitize_condition_node(json.data, 0))
+	_refresh_trigger_inspector()
 
 func _on_trigger_meta_edited() -> void:
 	if _updating_ui:
@@ -740,11 +790,14 @@ func _on_trigger_meta_edited() -> void:
 	var tr := _current_trigger()
 	if tr.is_empty():
 		return
+	before_change.emit()
 	tr["enabled"] = tr_enabled_chk.button_pressed
 	tr["name"] = tr_name_edit.text
 	tr["priority"] = int(tr_prio_spin.value)
 	var chs := ["action_auto", "posture", "action_a", "action_b"]
 	tr["channel"] = chs[maxi(0, tr_channel_opt.selected)]
+	play_lock_chk.visible = tr.event.type != "state_poll" and tr.channel == "posture"
+	yield_to_typing.visible = play_lock_chk.visible
 	tr["cooldown_sec"] = tr_cooldown_spin.value
 	tr["once_per_session"] = tr_once_sess_chk.button_pressed
 	tr["once_per_day"] = tr_once_day_chk.button_pressed
@@ -763,13 +816,26 @@ func _on_play_block_edited() -> void:
 		if not sc.is_empty():
 			clips_clean.append(sc)
 	var modes := ["single", "round_robin", "random"]
+	before_change.emit()
 	tr["play"] = {
 		"mode": modes[maxi(0, play_mode_opt.selected)],
 		"clips": clips_clean,
-		"blend_sec": 0.18 if str(tr.get("channel", "")) == "posture" else 0.03,
+		"blend_sec": play_blend_spin.value,
 		"target_fps": int(play_fps_spin.value),
 		"lock_posture_until_finish": play_lock_chk.button_pressed
 	}
+	if tr.channel == "posture" and tr.event.type != "state_poll":
+		tr.play.yield_to_typing = yield_to_typing.button_pressed
+	if tr.event.type == "state_poll":
+		for key in transition_pickers:
+			var picker: OptionButton = transition_pickers[key]
+			if picker.selected > 0:
+				tr.play[key] = picker.get_item_text(picker.selected)
+		wake_match.editable = tr.play.has("enter_clip") and tr.play.has("wake_clip")
+		if wake_match.editable and wake_match.value > 0.0:
+			tr.play.wake_match_sec = wake_match.value
+		elif not wake_match.editable:
+			wake_match.set_value_no_signal(0)
 	_refresh_triggers_list()
 	triggers_or_hitboxes_modified.emit()
 
@@ -784,21 +850,22 @@ func _add_trigger_recipe(recipe_id: int) -> void:
 
 	match recipe_id:
 		0:
-			new_tr = PetSchema.make_default_trigger(uid, "Al pasar 45s inactivo", {"type": "state_poll"}, {"type": "idle_time", "cmp": ">=", "value": 45.0}, [def_clip], "posture", 25)
+			new_tr = PetSchema.make_default_trigger(uid, "After 45s of inactivity", {"type": "state_poll"}, {"type": "idle_time", "cmp": ">=", "value": 45.0}, [def_clip], "posture", 25)
 		1:
-			new_tr = PetSchema.make_default_trigger(uid, "Cada 50 teclas hoy", {"type": "counter_every_n", "metric": "keys_today", "every_n": 50}, {"type": "always"}, [def_clip], "action_auto", 50)
+			new_tr = PetSchema.make_default_trigger(uid, "Every 50 keys today", {"type": "counter_every_n", "metric": "keys_today", "every_n": 50}, {"type": "always"}, [def_clip], "action_auto", 50)
 		2:
-			var zid := str(manifest.get("hitboxes", [{}])[0].get("id", "cabeza"))
-			new_tr = PetSchema.make_default_trigger(uid, "Clic en zona '%s'" % zid, {"type": "hitbox_click", "zone_id": zid, "button": "left"}, {"type": "always"}, [def_clip], "action_auto", 60)
+			var zid := str(manifest.get("hitboxes", [{}])[0].get("id", "head"))
+			new_tr = PetSchema.make_default_trigger(uid, "Click in zone '%s'" % zid, {"type": "hitbox_click", "zone_id": zid, "button": "left"}, {"type": "always"}, [def_clip], "action_auto", 60)
 		3:
-			new_tr = PetSchema.make_default_trigger(uid, "Encadenar tras '%s'" % def_clip, {"type": "anim_finished", "clip": def_clip}, {"type": "always"}, [def_clip], "action_auto", 55)
+			new_tr = PetSchema.make_default_trigger(uid, "Chain after '%s'" % def_clip, {"type": "anim_finished", "clip": def_clip}, {"type": "always"}, [def_clip], "action_auto", 55)
 		4:
-			new_tr = PetSchema.make_default_trigger(uid, "Combo KPM>=120 AND Racha>=30", {"type": "state_poll"}, {"op": "AND", "conditions": [{"type": "kpm", "cmp": ">=", "value": 120.0}, {"type": "typing_combo", "cmp": ">=", "value": 30}]}, [def_clip], "posture", 65)
+			new_tr = PetSchema.make_default_trigger(uid, "Combo KPM>=120 AND Burst>=30", {"type": "state_poll"}, {"op": "AND", "conditions": [{"type": "kpm", "cmp": ">=", "value": 120.0}, {"type": "typing_combo", "cmp": ">=", "value": 30}]}, [def_clip], "posture", 65)
 		5:
-			new_tr = PetSchema.make_default_trigger(uid, "Suspiro tras ráfaga >= 20 teclas", {"type": "typing_streak_ended", "min_keys": 20}, {"type": "always"}, [def_clip], "action_auto", 40)
+			new_tr = PetSchema.make_default_trigger(uid, "Sigh after wind gust >= 20 keys", {"type": "typing_streak_ended", "min_keys": 20}, {"type": "always"}, [def_clip], "action_auto", 40)
 		_:
-			new_tr = PetSchema.make_default_trigger(uid, "Pausa Pomodoro 25 min", {"type": "state_poll"}, {"op": "AND", "conditions": [{"type": "session_uptime_min", "cmp": ">=", "value": 25.0}, {"type": "idle_time", "cmp": ">=", "value": 10.0}]}, [def_clip], "posture", 35)
+			new_tr = PetSchema.make_default_trigger(uid, "Pomodoro Pause 25 min", {"type": "state_poll"}, {"op": "AND", "conditions": [{"type": "session_uptime_min", "cmp": ">=", "value": 25.0}, {"type": "idle_time", "cmp": ">=", "value": 10.0}]}, [def_clip], "posture", 35)
 
+	before_change.emit()
 	trs.append(new_tr)
 	selected_trigger_idx = trs.size() - 1
 	refresh_all()
@@ -810,7 +877,8 @@ func _duplicate_selected_trigger() -> void:
 		return
 	var copy := tr.duplicate(true)
 	copy["id"] = "%s_copy%d" % [str(tr["id"]), Time.get_ticks_msec() % 1000]
-	copy["name"] = str(tr["name"]) + " (Copia)"
+	copy["name"] = str(tr["name"]) + " (Copy)"
+	before_change.emit()
 	(manifest["triggers"] as Array).append(copy)
 	selected_trigger_idx = (manifest["triggers"] as Array).size() - 1
 	refresh_all()
@@ -820,6 +888,7 @@ func _delete_selected_trigger() -> void:
 	var trs: Array = manifest.get("triggers", [])
 	if trs.size() <= 1 or selected_trigger_idx < 0 or selected_trigger_idx >= trs.size():
 		return
+	before_change.emit()
 	trs.remove_at(selected_trigger_idx)
 	selected_trigger_idx = maxi(0, selected_trigger_idx - 1)
 	refresh_all()

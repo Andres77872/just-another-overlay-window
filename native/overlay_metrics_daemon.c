@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -414,6 +415,8 @@ static void process_x11_events(void) {
 
 int main(int argc, char **argv) {
     const char *sock_path = NULL;
+    bool exit_on_disconnect = false;
+    bool accepted_client = false;
     mode_t sock_mode = 0600;
     char default_sock[256] = {0};
 
@@ -422,6 +425,8 @@ int main(int argc, char **argv) {
             sock_path = argv[++i];
         } else if (strcmp(argv[i], "--mode") == 0 && i + 1 < argc) {
             sock_mode = (mode_t)strtoul(argv[++i], NULL, 8);
+        } else if (strcmp(argv[i], "--exit-on-disconnect") == 0) {
+            exit_on_disconnect = true;
         }
     }
 
@@ -464,7 +469,28 @@ int main(int argc, char **argv) {
     }
     snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", sock_path);
 
-    /* If another live daemon already owns the socket, exit cleanly (code 0) */
+    /* On simultaneous startup, a connect-and-close probe would look like
+       the first and last client of an --exit-on-disconnect helper. Elect
+       one owner per user socket before probing or removing a stale socket.
+       Keep the inode stable across restarts. The kernel releases the lock
+       on exit, including after a crash. */
+    int owner_fd = -1;
+    if (exit_on_disconnect) {
+        char lock_path[sizeof(addr.sun_path) + sizeof(".lock")];
+        snprintf(lock_path, sizeof(lock_path), "%s.lock", sock_path);
+        owner_fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+        if (owner_fd < 0) {
+            perror("open(metrics lock)");
+            return 1;
+        }
+        if (flock(owner_fd, LOCK_EX | LOCK_NB) < 0) {
+            if (errno == EWOULDBLOCK) return 0;
+            perror("flock(metrics lock)");
+            return 1;
+        }
+    }
+
+    /* Stay compatible with a running service or earlier helper. */
     int test_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
     if (test_fd >= 0) {
         if (connect(test_fd, (struct sockaddr *)&addr, sizeof(addr)) == 0) {
@@ -509,6 +535,8 @@ int main(int argc, char **argv) {
 
     struct epoll_event events[32];
     time_t last_rescan = time(NULL);
+    struct timespec started;
+    clock_gettime(CLOCK_MONOTONIC, &started);
 
     while (g_running) {
         int nfds = epoll_wait(g_epoll_fd, events, 32, 3000);
@@ -531,6 +559,7 @@ int main(int argc, char **argv) {
                         close(cfd);
                     } else {
                         g_clients[slot] = cfd;
+                        accepted_client = true;
                         struct epoll_event cev;
                         memset(&cev, 0, sizeof(cev));
                         cev.events = EPOLLIN | EPOLLRDHUP | EPOLLHUP;
@@ -565,6 +594,19 @@ int main(int argc, char **argv) {
             }
         }
 
+        /* Only the per-user helper opts in. Check the full batch so a second
+           window keeps its counter even if the launching window closes. */
+        if (exit_on_disconnect) {
+            bool connected = false;
+            for (int i = 0; i < MAX_CLIENTS; i++) {
+                if (g_clients[i] >= 0) { connected = true; break; }
+            }
+            struct timespec now_mono;
+            clock_gettime(CLOCK_MONOTONIC, &now_mono);
+            if (!connected && (accepted_client || now_mono.tv_sec - started.tv_sec >= 10))
+                break;
+        }
+
         time_t now = time(NULL);
         if (active_evdev_count() == 0 && (now - last_rescan) >= 5) {
             last_rescan = now;
@@ -581,5 +623,6 @@ int main(int argc, char **argv) {
     if (g_server_fd >= 0) close(g_server_fd);
     if (g_epoll_fd >= 0) close(g_epoll_fd);
     unlink(sock_path);
+    if (owner_fd >= 0) close(owner_fd);
     return 0;
 }

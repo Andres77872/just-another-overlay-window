@@ -1,354 +1,74 @@
 class_name PetTemplatesAndImporters
 extends RefCounted
 
+const Starters := preload("res://scripts/presets/starter_pets.gd")
 const EXAMPLES_DIR := "res://examples_packs"
 
 # ---------------------------------------------------------------------------
 # 1. Package (.petpack / .zip) Inspector & Non-Destructive Audit
 # ---------------------------------------------------------------------------
 static func inspect_petpack(src_abs_path: String) -> Dictionary:
-	if not FileAccess.file_exists(src_abs_path):
-		return {"ok": false, "error": "El archivo no existe: " + src_abs_path}
-
-	var reader := ZIPReader.new()
-	if reader.open(src_abs_path) != OK:
-		return {"ok": false, "error": "No es un archivo ZIP / .petpack válido."}
-
-	var entries := reader.get_files()
-	var total_bytes := 0
-	var blocked_files: Array[String] = []
-	var sprites_info: Array[Dictionary] = []
-	var audio_files: Array[String] = []
-	var has_manifest := false
-	var manifest_dict: Dictionary = {}
-
-	for entry in entries:
-		if entry.ends_with("/"):
-			continue
-		if not PetSchema.is_safe_rel_path(entry):
-			blocked_files.append(entry)
-			continue
-		var buf := reader.read_file(entry)
-		total_bytes += buf.size()
-		if entry == "manifest.json":
-			has_manifest = true
-			var parsed = JSON.parse_string(buf.get_string_from_utf8())
-			if parsed is Dictionary:
-				manifest_dict = PetSchema.validate_and_sanitize_manifest(parsed)
-		else:
-			var ext := entry.get_extension().to_lower()
-			if ext in ["png", "webp"]:
-				var img := Image.new()
-				var err := img.load_png_from_buffer(buf) if ext == "png" else img.load_webp_from_buffer(buf)
-				if err == OK and not img.is_empty():
-					sprites_info.append({
-						"file": entry,
-						"width": img.get_width(),
-						"height": img.get_height(),
-						"bytes": buf.size()
-					})
-				else:
-					blocked_files.append(entry + " (imagen corrupta)")
-			elif ext in ["wav", "ogg"]:
-				audio_files.append(entry)
-
-	reader.close()
-
-	if not blocked_files.is_empty():
-		return {
-			"ok": false,
-			"error": "Rechazado por auditoría de seguridad (archivos prohibidos): " + ", ".join(PackedStringArray(blocked_files)),
-			"blocked_files": blocked_files
-		}
-	if not has_manifest or manifest_dict.is_empty():
-		return {"ok": false, "error": "Falta manifest.json válido en el paquete."}
-	if total_bytes > PetSchema.MAX_PACK_UNCOMPRESSED_BYTES:
-		return {"ok": false, "error": "Excede el presupuesto máximo de 32 MB descomprimidos."}
-
-	var clips_dict: Dictionary = manifest_dict.get("clips", {})
-	var clip_names: Array[String] = []
-	for k in clips_dict.keys():
-		clip_names.append(str(k))
-	clip_names.sort()
-
-	return {
-		"ok": true,
-		"path": src_abs_path,
-		"id": str(manifest_dict["id"]),
-		"name": str(manifest_dict["name"]),
-		"author": str(manifest_dict["author"]),
-		"description": str(manifest_dict["description"]),
-		"canvas_size": manifest_dict["canvas_size"],
-		"node_count": (manifest_dict.get("nodes", []) as Array).size(),
-		"clip_count": clip_names.size(),
-		"clips": clip_names,
-		"sprites": sprites_info,
-		"audio": audio_files,
-		"total_bytes": total_bytes,
-		"security_status": "Verificado: 100% declarativo (sin código ejecutable .gd/.tres)"
-	}
+	return PetPackIO.read_petpack(src_abs_path)
 
 # ---------------------------------------------------------------------------
 # 2. Framework Archetype Templates (1-Click New Pet Scaffolding)
 # ---------------------------------------------------------------------------
 static func get_template_catalog() -> Array[Dictionary]:
-	return [
-		{
-			"id": "bimanual_coder",
-			"title": "Plantilla Bimanual / Escritorio (Cuerpo + Cara + 2 Actuadores + Base)",
-			"desc": "Lista con canales A/B alternados para escritura rápida, parpadeo, racha KPM y sueño."
-		},
-		{
-			"id": "kpm_arcane_core",
-			"title": "Plantilla Núcleo / Orbe Reactivo al KPM (Anillo + Núcleo + Satélites + Partículas)",
-			"desc": "Ideal para objetos abstractos, reactores o cristales cuya rotación, levitación y brillo escalan con KPM."
-		},
-		{
-			"id": "pixel_spritesheet",
-			"title": "Plantilla Pixel-Art / Spritesheet por Tiras FPS",
-			"desc": "Genera una hoja de 4 fotogramas de ejemplo lista para reemplazar por tus tiras de Aseprite/Krita."
-		},
-		{
-			"id": "blank",
-			"title": "Plantilla Mínima en Blanco (1 Pieza Base + Resorte)",
-			"desc": "Lienzo limpio con una sola pieza para construir cualquier jerarquía desde cero."
-		}
-	]
+	var templates: Array[Dictionary] = []
+	for id in Starters.RECIPES:
+		var recipe: Dictionary = Starters.RECIPES[id]
+		templates.append({"id":id, "title":recipe.title, "desc":recipe.desc})
+	templates.append({"id":"astro_vrm_3d", "title":"Humanoid VRM · Astro",
+		"desc":"A 3D avatar with expression controls, secondary motion and editable gestures."})
+	templates.append({"id":"blank", "title":"Blank canvas",
+		"desc":"Start with one piece and a spring."})
+	return templates
 
 static func create_pet_from_template(template_id: String, raw_name: String) -> String:
-	var clean_id := PetSchema.sanitize_slug(raw_name)
-	# Avoid overwriting existing pet silently by appending numeric suffix if needed
-	var base_slug := clean_id
-	var suffix := 2
-	while FileAccess.file_exists(PetPackIO.get_pet_dir(clean_id).path_join("manifest.json")):
-		clean_id = "%s_%d" % [base_slug, suffix]
-		suffix += 1
-
 	if template_id == "blank":
-		return PetPackIO.create_blank_pet(clean_id, raw_name)
-
-	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(clean_id))
-	var sdir := pdir.path_join("sprites")
-	DirAccess.make_dir_recursive_absolute(sdir)
-
-	if template_id == "bimanual_coder":
-		_scaffold_bimanual_template(clean_id, raw_name, pdir, sdir)
-	elif template_id == "kpm_arcane_core":
-		_scaffold_kpm_core_template(clean_id, raw_name, pdir, sdir)
-	elif template_id == "pixel_spritesheet":
-		_scaffold_spritesheet_template(clean_id, raw_name, pdir, sdir)
+		return PetPackIO.create_blank_pet(raw_name, raw_name)
+	var clean_id := PetSchema.sanitize_slug(raw_name)
+	var pack: Dictionary
+	if template_id == "astro_vrm_3d":
+		pack = _astro_pack(clean_id, raw_name)
+		if pack.ok:
+			pack.files = pack.assets
 	else:
-		return PetPackIO.create_blank_pet(clean_id, raw_name)
+		pack = Starters.new().build(template_id, clean_id, raw_name)
+	if not pack.ok:
+		push_warning(pack.error)
+		return ""
+	# The same staged publication as package import. A failed write leaves
+	# neither a partial template nor a new selection in the user's library.
+	var result := PetPackIO._install_pet(pack.manifest, pack.files)
+	if not result.ok:
+		push_warning(result.error)
+		return ""
+	return result.pet_id
 
-	return clean_id
-
-static func _scaffold_bimanual_template(pid: String, pname: String, pdir: String, sdir: String) -> void:
-	var pad := Image.create(150, 28, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(pad, Rect2i(4, 4, 142, 20), 7, Color(0.14, 0.19, 0.28, 0.92), Color(0.38, 0.80, 1.0), 2)
-	pad.save_png(sdir.path_join("desk_pad.png"))
-
-	var body := Image.create(112, 100, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(body, Rect2i(8, 8, 96, 84), 24, Color(0.24, 0.56, 0.92), Color(0.12, 0.24, 0.44), 3)
-	body.save_png(sdir.path_join("body.png"))
-	body.save_png(pdir.path_join("preview.png"))
-
-	var face_idle := Image.create(72, 36, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_circle(face_idle, Vector2(20, 16), 5.5, Color.WHITE)
-	BuiltinPetsGenerator._draw_circle(face_idle, Vector2(52, 16), 5.5, Color.WHITE)
-	BuiltinPetsGenerator._draw_line_thick(face_idle, Vector2(30, 27), Vector2(42, 27), 2.5, Color.WHITE)
-	face_idle.save_png(sdir.path_join("face_idle.png"))
-
-	var face_blink := Image.create(72, 36, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_line_thick(face_blink, Vector2(14, 16), Vector2(26, 16), 2.8, Color.WHITE)
-	BuiltinPetsGenerator._draw_line_thick(face_blink, Vector2(46, 16), Vector2(58, 16), 2.8, Color.WHITE)
-	face_blink.save_png(sdir.path_join("face_blink.png"))
-
-	var hand := Image.create(30, 30, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_circle(hand, Vector2(15, 15), 11.5, Color(0.45, 0.85, 1.0))
-	hand.save_png(sdir.path_join("hand.png"))
-
-	var m := PetSchema.make_empty_manifest(pid, pname)
-	m["description"] = "Plantilla bimanual editable: reemplaza sprites o ajusta keyframes en Pet Studio."
-	m["root_offset"] = [160.0, 224.0]
-
-	var n_pad := PetSchema.make_default_node("base_pad", "", "sprites/desk_pad.png")
-	n_pad["position"] = [0.0, 14.0]
-	n_pad["z_index"] = -1
-
-	var n_body := PetSchema.make_default_node("body", "", "sprites/body.png")
-	n_body["position"] = [0.0, -44.0]
-	n_body["spring"]["float_amp"] = 3.0
-
-	var n_face := PetSchema.make_default_node("face", "body", "sprites/face_idle.png")
-	n_face["position"] = [0.0, -4.0]
-	n_face["z_index"] = 1
-	n_face["default_variant"] = "normal"
-	n_face["variants"] = {
-		"normal": {"file": "sprites/face_idle.png", "hframes": 1, "vframes": 1, "fps": 8.0, "loop": true},
-		"blink":  {"file": "sprites/face_blink.png", "hframes": 1, "vframes": 1, "fps": 8.0, "loop": false}
-	}
-
-	var n_hl := PetSchema.make_default_node("hand_left", "", "sprites/hand.png")
-	n_hl["position"] = [-46.0, -4.0]
-	n_hl["z_index"] = 2
-
-	var n_hr := PetSchema.make_default_node("hand_right", "", "sprites/hand.png")
-	n_hr["position"] = [46.0, -4.0]
-	n_hr["z_index"] = 2
-
-	m["nodes"] = [n_pad, n_body, n_face, n_hl, n_hr]
-	m["clips"] = {
-		"idle": {
-			"duration": 1.8, "loop": true, "interpolation": "cubic", "impulses": [],
-			"tracks": {"body": {"position": [[0.0, [0.0, -44.0]], [0.9, [0.0, -48.0]], [1.8, [0.0, -44.0]]]}}
-		},
-		"typing_flow": {
-			"duration": 0.8, "loop": true, "interpolation": "cubic", "impulses": [],
-			"tracks": {"body": {"rotation_deg": [[0.0, -2.0], [0.4, 2.0], [0.8, -2.0]]}}
-		},
-		"tap_left": {
-			"duration": 0.13, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "body", "pos": [-1.5, -3.5], "scale": [0.06, -0.05], "rot_deg": -2.5}],
-			"tracks": {"hand_left": {"position": [[0.0, [-46.0, -4.0]], [0.04, [-38.0, 12.0]], [0.13, [-46.0, -4.0]]]}}
-		},
-		"tap_right": {
-			"duration": 0.13, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "body", "pos": [1.5, -3.5], "scale": [0.06, -0.05], "rot_deg": 2.5}],
-			"tracks": {"hand_right": {"position": [[0.0, [46.0, -4.0]], [0.04, [38.0, 12.0]], [0.13, [46.0, -4.0]]]}}
-		},
-		"click_left": {
-			"duration": 0.18, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "body", "pos": [0.0, -7.0], "scale": [0.08, -0.08], "rot_deg": 0.0}],
-			"tracks": {}
-		},
-		"click_right": {
-			"duration": 0.18, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "body", "pos": [0.0, -4.0], "scale": [-0.06, 0.08], "rot_deg": 6.0}],
-			"tracks": {}
-		},
-		"blink": {
-			"duration": 0.14, "loop": false, "interpolation": "nearest", "impulses": [],
-			"tracks": {"face": {"variant": [[0.0, "blink"], [0.12, "normal"]]}}
-		},
-		"idle_bored": {
-			"duration": 2.6, "loop": true, "interpolation": "cubic", "impulses": [],
-			"tracks": {"body": {"rotation_deg": [[0.0, 0.0], [1.3, -5.0], [2.6, 0.0]]}}
-		},
-		"idle_sleep": {
-			"duration": 3.2, "loop": true, "interpolation": "cubic", "impulses": [],
-			"tracks": {"face": {"variant": [[0.0, "blink"]]}, "body": {"position": [[0.0, [0.0, -38.0]], [1.6, [0.0, -35.0]], [3.2, [0.0, -38.0]]]}}
-		},
-		"celebrate": {
-			"duration": 0.55, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "body", "pos": [0.0, -16.0], "scale": [-0.10, 0.15], "rot_deg": 0.0}],
-			"tracks": {
-				"hand_left": {"position": [[0.0, [-46.0, -4.0]], [0.22, [-58.0, -52.0]], [0.55, [-46.0, -4.0]]]},
-				"hand_right": {"position": [[0.0, [46.0, -4.0]], [0.22, [58.0, -52.0]], [0.55, [46.0, -4.0]]]}
-			}
-		}
-	}
-	PetPackIO.save_pet_manifest(pid, m)
-
-static func _scaffold_kpm_core_template(pid: String, pname: String, pdir: String, sdir: String) -> void:
-	var ring := Image.create(148, 148, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_ring(ring, Vector2(74, 74), 64.0, 56.0, Color(0.35, 0.88, 0.96, 0.9))
-	ring.save_png(sdir.path_join("ring.png"))
-
-	var core := Image.create(84, 84, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_circle(core, Vector2(42, 42), 30.0, Color(0.42, 0.62, 1.0))
-	BuiltinPetsGenerator._draw_circle(core, Vector2(42, 42), 16.0, Color(0.88, 0.96, 1.0))
-	core.save_png(sdir.path_join("core.png"))
-	core.save_png(pdir.path_join("preview.png"))
-
-	var m := PetSchema.make_empty_manifest(pid, pname)
-	m["description"] = "Plantilla reactiva al KPM con rotación continua, levitación y partículas."
-	m["root_offset"] = [160.0, 165.0]
-
-	var n_ring := PetSchema.make_default_node("ring", "", "sprites/ring.png")
-	n_ring["z_index"] = -1
-	var n_core := PetSchema.make_default_node("core", "", "sprites/core.png")
-	n_core["spring"]["float_amp"] = 6.0
-	n_core["kpm_fx"] = {"glow_boost": 0.6, "float_speed_mul": 1.6, "particle_rate_max": 28, "particle_color": "#64f4ff"}
-	var n_parts := PetSchema.make_default_node("particles", "core", "")
-	n_parts["kind"] = "particles"
-	n_parts["z_index"] = -2
-
-	m["nodes"] = [n_ring, n_core, n_parts]
-	m["clips"] = {
-		"idle": {
-			"duration": 5.0, "loop": true, "interpolation": "linear", "impulses": [],
-			"tracks": {"ring": {"rotation_deg": [[0.0, 0.0], [5.0, 360.0]]}}
-		},
-		"typing_flow": {
-			"duration": 1.4, "loop": true, "interpolation": "linear", "impulses": [],
-			"tracks": {"ring": {"rotation_deg": [[0.0, 0.0], [1.4, 360.0]]}}
-		},
-		"tap_left": {
-			"duration": 0.14, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "core", "pos": [-3.0, -4.0], "scale": [0.12, 0.12], "rot_deg": -10.0}],
-			"tracks": {}
-		},
-		"tap_right": {
-			"duration": 0.14, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "core", "pos": [3.0, -4.0], "scale": [0.12, 0.12], "rot_deg": 10.0}],
-			"tracks": {}
-		},
-		"celebrate": {
-			"duration": 0.6, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "core", "pos": [0.0, -14.0], "scale": [0.26, 0.26], "rot_deg": 0.0}],
-			"tracks": {}
-		}
-	}
-	PetPackIO.save_pet_manifest(pid, m)
-
-static func _scaffold_spritesheet_template(pid: String, pname: String, pdir: String, sdir: String) -> void:
-	# Generate a clean 4-frame horizontal spritesheet (384x96 -> 4 frames of 96x96)
-	var sheet := Image.create(384, 96, false, Image.FORMAT_RGBA8)
-	var radii := [28.0, 31.0, 34.0, 31.0]
-	for f in range(4):
-		var cx := f * 96 + 48
-		BuiltinPetsGenerator._draw_rounded_rect(sheet, Rect2i(cx - 32, 22 - f * 2, 64, 62), 14, Color(0.30, 0.82, 0.68), Color(0.10, 0.34, 0.28), 3)
-		BuiltinPetsGenerator._draw_circle(sheet, Vector2(cx - 12, 46 - f * 2), 4.5, Color(0.08, 0.16, 0.14))
-		BuiltinPetsGenerator._draw_circle(sheet, Vector2(cx + 12, 46 - f * 2), 4.5, Color(0.08, 0.16, 0.14))
-		BuiltinPetsGenerator._draw_circle(sheet, Vector2(cx, 62 - f * 2), radii[f] * 0.14, Color(0.95, 1.0, 0.96))
-	sheet.save_png(sdir.path_join("idle_strip_4f.png"))
-	sheet.get_region(Rect2i(0, 0, 96, 96)).save_png(pdir.path_join("preview.png"))
-
-	var m := PetSchema.make_empty_manifest(pid, pname)
-	m["description"] = "Plantilla por Spritesheet (4 columnas x 1 fila @ 8 FPS). Ideal para flujos de Aseprite."
-	m["root_offset"] = [160.0, 200.0]
-
-	var n_spr := PetSchema.make_default_node("sprite_main", "", "sprites/idle_strip_4f.png")
-	n_spr["variants"]["default"]["hframes"] = 4
-	n_spr["variants"]["default"]["vframes"] = 1
-	n_spr["variants"]["default"]["fps"] = 8.0
-	m["nodes"] = [n_spr]
-	m["clips"]["tap_left"] = {
-		"duration": 0.12, "loop": false, "interpolation": "nearest",
-		"impulses": [{"node_id": "sprite_main", "pos": [-2.0, -6.0], "scale": [0.12, -0.10], "rot_deg": -5.0}],
-		"tracks": {}
-	}
-	m["clips"]["tap_right"] = {
-		"duration": 0.12, "loop": false, "interpolation": "nearest",
-		"impulses": [{"node_id": "sprite_main", "pos": [2.0, -6.0], "scale": [-0.08, 0.12], "rot_deg": 5.0}],
-		"tracks": {}
-	}
-	PetPackIO.save_pet_manifest(pid, m)
+static func export_starter(template_id: String, folder: String) -> Error:
+	var pack := Starters.new().build(template_id)
+	if not pack.ok:
+		push_error(pack.error)
+		return ERR_INVALID_DATA
+	return PetPackIO.write_pack(folder.path_join(pack.manifest.id + ".petpack"), pack.files)
 
 # ---------------------------------------------------------------------------
 # 3. Aseprite JSON + PNG Sheet Importer (Slices frameTags into Variants & Clips)
 # ---------------------------------------------------------------------------
 static func import_aseprite_sheet_into_pet(pet_id: String, png_abs_path: String, json_abs_path: String, target_node_id: String, working_manifest: Dictionary) -> Dictionary:
+	if PetPackIO.is_builtin_pet(pet_id):
+		return {"ok": false, "error": PetPackIO.BUILTIN_READ_ONLY}
 	if not FileAccess.file_exists(png_abs_path) or not FileAccess.file_exists(json_abs_path):
-		return {"ok": false, "error": "Falta el archivo .png o .json de Aseprite."}
+		return {"ok": false, "error": "Missing Aseprite .png or .json file."}
 
 	var sheet := Image.load_from_file(png_abs_path)
 	if sheet == null or sheet.is_empty():
-		return {"ok": false, "error": "No se pudo abrir la hoja PNG de Aseprite."}
+		return {"ok": false, "error": "Could not open Aseprite PNG sheet."}
 
 	var parsed = JSON.parse_string(FileAccess.get_file_as_string(json_abs_path))
 	if not (parsed is Dictionary) or not parsed.has("frames"):
-		return {"ok": false, "error": "JSON de Aseprite inválido (no contiene 'frames')."}
+		return {"ok": false, "error": "Invalid Aseprite JSON (does not contain 'frames')."}
 
 	var frames_raw = parsed["frames"]
 	var frame_list: Array[Dictionary] = []
@@ -365,7 +85,7 @@ static func import_aseprite_sheet_into_pet(pet_id: String, png_abs_path: String,
 				frame_list.append(item)
 
 	if frame_list.is_empty():
-		return {"ok": false, "error": "No se encontraron fotogramas en el JSON de Aseprite."}
+		return {"ok": false, "error": "No frames found in Aseprite JSON."}
 
 	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pet_id))
 	var sdir := pdir.path_join("sprites")
@@ -451,45 +171,52 @@ static func ensure_example_petpacks() -> String:
 	var abs_ex := ProjectSettings.globalize_path(EXAMPLES_DIR)
 	DirAccess.make_dir_recursive_absolute(abs_ex)
 
-	# Export the 3 built-in pets as standalone shareable .petpack files too
-	for builtin_id in ["crt_bot_09", "nucleo_astral", "bonsai_faro"]:
-		var out_p := abs_ex.path_join(builtin_id + ".petpack")
+	# Packaged originals already have a numbered source in this catalogue.
+	for builtin_id in PetPackIO.GENERATED_BUILTIN_IDS:
+		var out_p := abs_ex.path_join(PetPackIO.GENERATED_BUILTINS[builtin_id].file)
 		if not FileAccess.file_exists(out_p):
 			PetPackIO.export_petpack(builtin_id, out_p)
 
-	# Build 2 extra external packages NOT installed by default so user can test importing new .petpacks!
-	var sw_pack := abs_ex.path_join("switch_mecanico_mk2.petpack")
+	# Editable examples remain separate from the protected library.
+	for template_id in Starters.RECIPES:
+		var id: String = Starters.RECIPES[template_id].id
+		if not FileAccess.file_exists(abs_ex.path_join(id + ".petpack")):
+			var err := export_starter(template_id, abs_ex)
+			if err != OK:
+				push_warning("Could not build %s (%s)" % [id, error_string(err)])
+
+	var sw_pack := abs_ex.path_join("mechanical_switch_mk2.petpack")
 	if not FileAccess.file_exists(sw_pack):
 		_generate_external_switch_mk2_pack(sw_pack)
 
-	var gr_pack := abs_ex.path_join("grimorio_runico.petpack")
+	var gr_pack := abs_ex.path_join("runic_grimoire.petpack")
 	if not FileAccess.file_exists(gr_pack):
 		_generate_external_grimoire_pack(gr_pack)
 
+	var vrm_pack := abs_ex.path_join("astro_vrm_3d.petpack")
+	if not FileAccess.file_exists(vrm_pack):
+		_generate_external_astro_vrm_3d_pack(vrm_pack)
+
 	return abs_ex
 
+static func _astro_pack(pid: String, title: String) -> Dictionary:
+	var pack := ProceduralVrmGenerator.make_astro_pack_data(pid, title)
+	if not pack.ok:
+		push_error(pack.error)
+		return pack
+	# The cover is the wave rendered through CharacterRig3DRuntime.
+	pack.assets["preview.png"] = FileAccess.get_file_as_bytes("res://scripts/presets/astro_preview.png")
+	return pack
+
+static func _generate_external_astro_vrm_3d_pack(dest_pack_path: String) -> void:
+	var pack := _astro_pack("astro_vrm_3d", "Astro · Flight Recorder")
+	if pack.ok:
+		_write_in_memory_pack(dest_pack_path, pack.manifest, pack.assets)
+
 static func _generate_external_switch_mk2_pack(dest_pack_path: String) -> void:
-	var base := Image.create(140, 64, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(base, Rect2i(8, 16, 124, 42), 10, Color(0.14, 0.16, 0.22), Color(0.28, 0.34, 0.46), 3)
-	BuiltinPetsGenerator._draw_rounded_rect(base, Rect2i(22, 10, 96, 14), 4, Color(0.15, 0.92, 0.85, 0.85), Color(0.55, 1.0, 0.96), 1)
-
-	var stem := Image.create(52, 42, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(stem, Rect2i(14, 6, 24, 32), 4, Color(0.95, 0.34, 0.56), Color(0.62, 0.16, 0.32), 2)
-
-	var cap_calm := Image.create(116, 68, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(cap_calm, Rect2i(8, 8, 100, 52), 14, Color(0.88, 0.91, 0.96), Color(0.32, 0.40, 0.54), 3)
-	BuiltinPetsGenerator._draw_rounded_rect(cap_calm, Rect2i(18, 14, 80, 32), 9, Color(0.95, 0.97, 1.0), Color(0.75, 0.82, 0.92), 1)
-	BuiltinPetsGenerator._draw_circle(cap_calm, Vector2(44, 30), 4.5, Color(0.16, 0.22, 0.34))
-	BuiltinPetsGenerator._draw_circle(cap_calm, Vector2(72, 30), 4.5, Color(0.16, 0.22, 0.34))
-
-	var cap_rgb := Image.create(116, 68, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(cap_rgb, Rect2i(8, 8, 100, 52), 14, Color(0.25, 0.94, 0.86), Color(0.96, 0.42, 0.88), 3)
-	BuiltinPetsGenerator._draw_line_thick(cap_rgb, Vector2(38, 30), Vector2(48, 24), 3.0, Color(0.08, 0.14, 0.22))
-	BuiltinPetsGenerator._draw_line_thick(cap_rgb, Vector2(68, 24), Vector2(78, 30), 3.0, Color(0.08, 0.14, 0.22))
-
-	var m := PetSchema.make_empty_manifest("switch_mecanico_mk2", "Switch Mecánico MK-II")
-	m["author"] = "Paquete Externo (.petpack)"
-	m["description"] = "Switch mecánico táctil RGB: su vástago y keycap bajan físicamente con cada tecla que pulsas."
+	var m := PetSchema.make_empty_manifest("mechanical_switch_mk2", "Mechanical Switch MK-II")
+	m["author"] = "External Package (.petpack)"
+	m["description"] = "Tactile RGB mechanical switch: its stem and keycap physically lower with each keypress."
 	m["root_offset"] = [160.0, 226.0]
 
 	var n_base := PetSchema.make_default_node("housing", "", "sprites/housing.png")
@@ -506,6 +233,7 @@ static func _generate_external_switch_mk2_pack(dest_pack_path: String) -> void:
 	n_cap["z_index"] = 2
 	n_cap["default_variant"] = "calm"
 	n_cap["variants"] = {
+		"sleep": {"file":"sprites/cap_sleep.png"},
 		"calm": {"file": "sprites/cap_calm.png", "hframes": 1, "vframes": 1, "fps": 8.0, "loop": true},
 		"rgb":  {"file": "sprites/cap_rgb.png",  "hframes": 1, "vframes": 1, "fps": 8.0, "loop": true}
 	}
@@ -542,31 +270,26 @@ static func _generate_external_switch_mk2_pack(dest_pack_path: String) -> void:
 		}
 	}
 
-	_write_in_memory_pack(dest_pack_path, m, {
-		"preview.png": cap_rgb.save_png_to_buffer(),
-		"sprites/housing.png": base.save_png_to_buffer(),
-		"sprites/stem.png": stem.save_png_to_buffer(),
-		"sprites/cap_calm.png": cap_calm.save_png_to_buffer(),
-		"sprites/cap_rgb.png": cap_rgb.save_png_to_buffer()
-	})
+	m.clips.idle_sleep = {"duration":3.6,"loop":true,"tags":["sleep"],"tracks":{
+		"housing":{"modulate":[[0,"#969eca"],[1.8,"#d8e2ff"],[3.6,"#969eca"]],
+			"position":[[0,[0,6]],[1.8,[0,2]],[3.6,[0,6]]]}}}
+	m.clips.dragging = {"duration":.9,"loop":true,"tags":["drag"],
+		"tracks":{"housing":{"rotation_deg":[[0,-6],[.45,6],[.9,-6]]}}}
+	m.clips.drop_land = {"duration":.45,"impulses":[{"node_id":"housing","pos":[0,8],"scale":[.08,-.095],"rot_deg":0}],
+		"tracks":{},"tags":["landing"]}
+	m.root_offset = [160,211]
+	m.clips.idle_sleep.tracks.stem = {"position":[[0,[0,-13]]]}
+	m.clips.idle_sleep.tracks.keycap = {"variant":[[0,"sleep"]]}
+	m.clips.typing_flow.tracks.housing = {"rotation_deg":[[0,-2],[.25,2],[.5,-2],[.75,2],[1,-2]]}
+	m.clips.celebrate.tracks.housing = {"rotation_deg":[[0,0],[.11,-8],[.24,9],[.55,0]]}
+	n_cap.position = [0,-37]
+	m.hitboxes[0].rect = [-76,-109,152,136]
+	_write_in_memory_pack(dest_pack_path,m,BuiltinPetsGenerator.DesktopIllustrations.new().draw(m))
 
 static func _generate_external_grimoire_pack(dest_pack_path: String) -> void:
-	var cover := Image.create(148, 86, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_rounded_rect(cover, Rect2i(8, 20, 132, 54), 10, Color(0.32, 0.16, 0.44), Color(0.92, 0.76, 0.34), 3)
-	BuiltinPetsGenerator._draw_rounded_rect(cover, Rect2i(16, 12, 56, 52), 6, Color(0.96, 0.93, 0.84), Color(0.75, 0.68, 0.54), 2)
-	BuiltinPetsGenerator._draw_rounded_rect(cover, Rect2i(76, 12, 56, 52), 6, Color(0.96, 0.93, 0.84), Color(0.75, 0.68, 0.54), 2)
-
-	var rune := Image.create(44, 44, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_ring(rune, Vector2(22, 22), 18.0, 13.0, Color(0.98, 0.80, 0.32))
-	BuiltinPetsGenerator._draw_circle(rune, Vector2(22, 22), 7.0, Color(0.52, 0.95, 1.0))
-
-	var quill := Image.create(36, 72, false, Image.FORMAT_RGBA8)
-	BuiltinPetsGenerator._draw_line_thick(quill, Vector2(8, 66), Vector2(28, 10), 4.0, Color(0.95, 0.85, 0.45))
-	BuiltinPetsGenerator._draw_line_thick(quill, Vector2(14, 46), Vector2(30, 14), 11.0, Color(0.42, 0.88, 1.0, 0.9))
-
-	var m := PetSchema.make_empty_manifest("grimorio_runico", "Grimorio Flotante")
-	m["author"] = "Paquete Externo (.petpack)"
-	m["description"] = "Tomo arcano levitante con pluma encantada que redacta pergaminos al ritmo de tu teclado."
+	var m := PetSchema.make_empty_manifest("runic_grimoire", "Floating Grimoire")
+	m["author"] = "External Package (.petpack)"
+	m["description"] = "Arcane levitating feather that writes scrolls in time with your keyboard."
 	m["root_offset"] = [160.0, 210.0]
 
 	var n_book := PetSchema.make_default_node("book", "", "sprites/book.png")
@@ -608,23 +331,30 @@ static func _generate_external_grimoire_pack(dest_pack_path: String) -> void:
 		}
 	}
 
-	_write_in_memory_pack(dest_pack_path, m, {
-		"preview.png": cover.save_png_to_buffer(),
-		"sprites/book.png": cover.save_png_to_buffer(),
-		"sprites/rune.png": rune.save_png_to_buffer(),
-		"sprites/quill.png": quill.save_png_to_buffer()
-	})
+	m.clips.idle_sleep = {"duration":3.6,"loop":true,"tags":["sleep"],"tracks":{
+		"book":{"modulate":[[0,"#969eca"],[1.8,"#d8e2ff"],[3.6,"#969eca"]],
+			"position":[[0,[0,6]],[1.8,[0,2]],[3.6,[0,6]]]}}}
+	m.clips.dragging = {"duration":.9,"loop":true,"tags":["drag"],
+		"tracks":{"book":{"rotation_deg":[[0,-6],[.45,6],[.9,-6]]}}}
+	m.clips.drop_land = {"duration":.45,"impulses":[{"node_id":"book","pos":[0,8],"scale":[.08,-.095],"rot_deg":0}],
+		"tracks":{},"tags":["landing"]}
+	m.root_offset = [160,196]
+	n_quill.pivot = [-25,45]
+	n_quill.position = [41,2]
+	n_rune.position = [0,-81]
+	m.clips.typing_flow.tracks.quill = {
+		"position":[[0,[-66,-10]],[.14,[-18,1]],[.26,[-67,10]],[.38,[-17,15]],[.53,[53,4]],[.7,[-66,-10]]],
+		"rotation_deg":[[0,-5],[.14,11],[.26,-7],[.38,8],[.53,14],[.7,-5]]}
+	m.clips.typing_flow.tracks.rune_eye = {"rotation_deg":[[0,0],[.7,180]]}
+	m.clips.celebrate.tracks.rune_eye = {"position":[[0,[0,-81]],[.3,[0,-117]],[.6,[0,-81]]]}
+	m.clips.idle_sleep.tracks.quill = {"rotation_deg":[[0,57]]}
+	m.clips.idle_sleep.tracks.rune_eye = {"scale":[[0,[.68,.68]]]}
+	m.hitboxes[0].rect = [-100,-75,200,126]
+	_write_in_memory_pack(dest_pack_path,m,BuiltinPetsGenerator.DesktopIllustrations.new().draw(m))
 
 static func _write_in_memory_pack(dest_pack_path: String, manifest: Dictionary, files_map: Dictionary) -> void:
-	var zp := ZIPPacker.new()
-	if zp.open(dest_pack_path, ZIPPacker.APPEND_CREATE) != OK:
-		return
-	var clean_m := PetSchema.validate_and_sanitize_manifest(manifest)
-	zp.start_file("manifest.json")
-	zp.write_file(JSON.stringify(clean_m, "  ").to_utf8_buffer())
-	zp.close_file()
-	for rel in files_map.keys():
-		zp.start_file(str(rel))
-		zp.write_file(files_map[rel])
-		zp.close_file()
-	zp.close()
+	var clean := PetSchema.validate_and_sanitize_manifest(manifest)
+	files_map["manifest.json"] = JSON.stringify(clean,"  ").to_utf8_buffer()
+	var result := PetPackIO.write_pack(dest_pack_path,files_map)
+	if result != OK:
+		push_error("Could not publish %s (%s)" % [clean.name,error_string(result)])

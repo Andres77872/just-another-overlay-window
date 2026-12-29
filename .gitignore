@@ -1,7 +1,28 @@
 .godot/
 bin/
 build/
-examples_packs/
+/test_3d/
+
+# Keep original illustrations, prompts and personal exports local.
+# Only the packaged catalogue examples belong in Git.
+/examples_packs/*
+!/examples_packs/01_brizna.petpack
+!/examples_packs/02_nori.petpack
+!/examples_packs/03_ascua.petpack
+!/examples_packs/04_nacar.petpack
+!/examples_packs/05_cora.petpack
+!/examples_packs/07_miso.petpack
+!/examples_packs/08_sumi.petpack
+!/examples_packs/09_selene.petpack
+!/examples_packs/10_rin.petpack
+!/examples_packs/nimbo_airship.petpack
+!/examples_packs/siro_sky_courier.petpack
+!/examples_packs/siro_ii_atlas.petpack
+
+# Keep Mimi's 2D and 3D generators and their Godot UIDs local.
+/tools/pets_2d/*mimi*
+/tools/pets_3d/mimi/
+
 .user/
 __pycache__/
 export_credentials.cfg

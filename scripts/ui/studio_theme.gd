@@ -34,8 +34,9 @@ const ACCENT_ROSE := Color("#fb7185")
 
 # Semantic Button Fills (paired with #ffffff for >= 5.7:1 WCAG AA contrast)
 const BTN_PRIMARY_BG := Color("#0369a1")
-const BTN_PRIMARY_HOVER := Color("#0284c7")
+const BTN_PRIMARY_HOVER := Color("#065e8f")
 const BTN_PRIMARY_PRESSED := Color("#075985")
+const SLIDER_FILL := Color("#0284c7")
 
 const BTN_DANGER_BG := Color("#2a121c")
 const BTN_DANGER_HOVER := Color("#9f1239")
@@ -160,7 +161,7 @@ static func get_theme() -> Theme:
 	t.set_stylebox("fill", "ProgressBar", pb_fill)
 
 	var sl_bg := make_box(BG_INPUT, BORDER_CONTROL, 4, 1, Vector2(0, 3))
-	var sl_fill := make_box(BTN_PRIMARY_HOVER, ACCENT_CYAN, 4, 0, Vector2(0, 3))
+	var sl_fill := make_box(SLIDER_FILL, ACCENT_CYAN, 4, 0, Vector2(0, 3))
 	t.set_stylebox("slider", "HSlider", sl_bg)
 	t.set_stylebox("grabber_area", "HSlider", sl_fill)
 	t.set_stylebox("grabber_area_highlight", "HSlider", sl_fill)

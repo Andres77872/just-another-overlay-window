@@ -3,9 +3,11 @@ set -euo pipefail
 
 PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Compile native C helpers if not yet built
-if [[ ! -x "${PROJECT_DIR}/bin/x11_overlay_helper" || ! -x "${PROJECT_DIR}/bin/overlay_metrics_daemon" ]]; then
-    echo "Compilando utilidades nativas C (100% offline)..."
+# Rebuild changed native helpers as well as missing binaries.
+if [[ ! -x "${PROJECT_DIR}/bin/x11_overlay_helper" || ! -x "${PROJECT_DIR}/bin/overlay_metrics_daemon" ||
+      "${PROJECT_DIR}/native/x11_overlay_helper.c" -nt "${PROJECT_DIR}/bin/x11_overlay_helper" ||
+      "${PROJECT_DIR}/native/overlay_metrics_daemon.c" -nt "${PROJECT_DIR}/bin/overlay_metrics_daemon" ]]; then
+    echo "Building native C utilities (100% offline)..."
     make -C "${PROJECT_DIR}/native"
 fi
 
@@ -19,7 +21,7 @@ if [[ -z "${GODOT_BIN}" ]]; then
     elif [[ -x "$HOME/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64" ]]; then
         GODOT_BIN="$HOME/.local/share/Steam/steamapps/common/Godot Engine/godot.x11.opt.tools.64"
     else
-        echo "Error: No se encontró el binario de Godot 4. Define GODOT_BIN=/ruta/a/godot"
+        echo "Error: Godot 4 executable not found. Set GODOT_BIN=/path/to/godot"
         exit 1
     fi
 fi

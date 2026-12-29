@@ -1,7 +1,7 @@
 class_name StudioEngineVisualizer
 extends PanelContainer
 
-var rig: CharacterRigRuntime
+var rig: PetRigBase
 var behavior: BehaviorEngine
 
 var _ch0_lbl: Label
@@ -29,13 +29,13 @@ func _init() -> void:
 	vbox.add_child(hrow)
 
 	var hdr := Label.new()
-	hdr.text = "Monitor en Vivo (3 Canales + Resortes)"
+	hdr.text = "Live Monitor (3 Channels + Springs)"
 	hdr.add_theme_font_size_override("font_size", 11)
 	hdr.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
 	hrow.add_child(hdr)
 
 	_springs_lbl = Label.new()
-	_springs_lbl.text = "Resortes: reposo"
+	_springs_lbl.text = "Springs: rest"
 	_springs_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_springs_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_springs_lbl.clip_text = true
@@ -49,7 +49,7 @@ func _init() -> void:
 	grid.add_theme_constant_override("v_separation", 3)
 	vbox.add_child(grid)
 
-	_ch0_lbl = _make_small_lbl("Postura: —")
+	_ch0_lbl = _make_small_lbl("Pose: —")
 	_ch0_bar = _make_bar()
 	grid.add_child(_ch0_lbl)
 	grid.add_child(_ch0_bar)
@@ -59,48 +59,49 @@ func _init() -> void:
 	grid.add_child(_kpm_lbl)
 	grid.add_child(_kpm_bar)
 
-	_cha_lbl = _make_small_lbl("Acción A: —")
+	_cha_lbl = _make_small_lbl("Action A: —")
 	_cha_bar = _make_bar()
 	grid.add_child(_cha_lbl)
 	grid.add_child(_cha_bar)
 
-	_chb_lbl = _make_small_lbl("Acción B: —")
+	_chb_lbl = _make_small_lbl("Action B: —")
 	_chb_bar = _make_bar()
 	grid.add_child(_chb_lbl)
 	grid.add_child(_chb_bar)
 
 	_events_lbl = Label.new()
-	_events_lbl.text = "Eventos: esperando estímulos..."
+	_events_lbl.text = "Events: waiting for stimuli..."
 	_events_lbl.clip_text = true
 	_events_lbl.add_theme_font_size_override("font_size", 10)
 	_events_lbl.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	vbox.add_child(_events_lbl)
 
-func bind_engine(target_rig: CharacterRigRuntime, target_behavior: BehaviorEngine) -> void:
+func bind_engine(target_rig: PetRigBase, target_behavior: BehaviorEngine) -> void:
 	rig = target_rig
-	behavior = target_behavior
-	if behavior != null:
-		behavior.action_triggered.connect(func(cname: String, reason: String) -> void:
-			_push_log("⚡ %s → %s" % [reason, cname])
-		)
-		behavior.state_changed.connect(func(st: String, cname: String) -> void:
-			_push_log("🔄 %s → %s" % [st, cname])
-		)
+	if behavior != target_behavior:
+		behavior = target_behavior
+		if behavior != null:
+			behavior.action_triggered.connect(func(cname: String, reason: String) -> void:
+				_push_log("⚡ %s → %s" % [reason, cname])
+			)
+			behavior.state_changed.connect(func(st: String, cname: String) -> void:
+				_push_log("🔄 %s → %s" % [st, cname])
+			)
 
 func _push_log(entry: String) -> void:
 	_event_log.push_front(entry)
 	if _event_log.size() > 3:
 		_event_log.resize(3)
 	if _events_lbl != null:
-		_events_lbl.text = "Eventos: " + "  ·  ".join(PackedStringArray(_event_log))
+		_events_lbl.text = "Events: " + "  ·  ".join(PackedStringArray(_event_log))
 
 func _process(_delta: float) -> void:
 	if rig == null or behavior == null or not is_visible_in_tree():
 		return
 
-	_update_player_row("Postura", rig.posture_player, _ch0_lbl, _ch0_bar)
-	_update_player_row("Acción A", rig.action_player_a, _cha_lbl, _cha_bar)
-	_update_player_row("Acción B", rig.action_player_b, _chb_lbl, _chb_bar)
+	_update_channel_row("Posture", rig.get_channel_playback_status(0), _ch0_lbl, _ch0_bar)
+	_update_channel_row("Action A", rig.get_channel_playback_status(1), _cha_lbl, _cha_bar)
+	_update_channel_row("Action B", rig.get_channel_playback_status(2), _chb_lbl, _chb_bar)
 
 	_kpm_lbl.text = "%d KPM · C:%d · %.0fs%s" % [
 		int(round(behavior.current_kpm)),
@@ -109,24 +110,12 @@ func _process(_delta: float) -> void:
 		(" · 🎯" + behavior.hovered_hitbox_id) if not behavior.hovered_hitbox_id.is_empty() else ""
 	]
 	_kpm_bar.value = clampf((behavior.current_kpm / 340.0) * 100.0, 0.0, 100.0)
+	_springs_lbl.text = rig.get_springs_status_summary()
 
-	var active_springs: Array[String] = []
-	for nid in rig.node_entries.keys():
-		var sp: SpringDamper2D = rig.node_entries[nid]["spring"]
-		var energy := sp.pos_offset.length() + sp.scale_offset.length() * 35.0 + absf(sp.rot_offset_deg) * 0.4
-		if energy > 0.35:
-			active_springs.append("%s:%.1f" % [str(nid), energy])
-	if active_springs.is_empty():
-		_springs_lbl.text = "Resortes 2D: reposo"
-	else:
-		_springs_lbl.text = "Resortes: " + " · ".join(PackedStringArray(active_springs))
-
-func _update_player_row(prefix: String, pl: AnimationPlayer, lbl: Label, bar: ProgressBar) -> void:
-	if pl != null and pl.is_playing() and not pl.current_animation.is_empty():
-		var pos := pl.current_animation_position
-		var dur := maxf(0.01, pl.current_animation_length)
-		lbl.text = "%s: %s" % [prefix, pl.current_animation]
-		bar.value = clampf((pos / dur) * 100.0, 0.0, 100.0)
+func _update_channel_row(prefix: String, st: Dictionary, lbl: Label, bar: ProgressBar) -> void:
+	if bool(st.get("active", false)) and not str(st.get("clip", "")).is_empty():
+		lbl.text = "%s: %s" % [prefix, str(st["clip"])]
+		bar.value = clampf(float(st.get("ratio", 0.0)) * 100.0, 0.0, 100.0)
 	else:
 		lbl.text = "%s: —" % prefix
 		bar.value = 0.0

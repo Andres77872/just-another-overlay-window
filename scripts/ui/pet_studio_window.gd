@@ -1,23 +1,39 @@
 class_name PetStudioWindow
 extends Window
 
+const ManifestEdits := preload("res://scripts/studio/pet_manifest_edits.gd")
+const NewCompanion := preload("res://scripts/studio/new_companion_dialog.gd")
+var new_companion: NewCompanion
+var create_2d_button: Button
+const CameraView := CharacterRig3DRuntime.Framing.View
+
 enum WorkspaceMode {
 	RIG_AND_ANIM = 0,
 	TRIGGERS_AND_ZONES = 1,
 	MULTI_GRID = 2,
 	PIXEL_EDITOR = 3,
 	PACKAGES = 4,
-	JSON_SDK = 5
+	JSON_SDK = 5,
+	SETTINGS = 6
 }
 
 var overlay_app: Node = null
 var editing_pet_id := ""
+var _read_only := false
 var working_manifest: Dictionary = {}
 var working_textures: Dictionary = {}
+var working_models_3d: Dictionary = {}
 var _is_dirty := false
 
 # Core Visual Modules & Layout Containers
 var canvas_view: StudioCanvasView
+var canvas_3d_view: StudioCanvas3DView
+var vrm_3d_panel: StudioVrmExpressionsPanel
+const MotionSession := preload("res://scripts/studio/motion_session_3d.gd")
+const MotionTracks := preload("res://scripts/core/vrm/motion_tracks_3d.gd")
+var motion_session := MotionSession.new(self)
+var motion_transport := preload("res://scripts/studio/motion_transport_3d.gd").new()
+var motion_panel := preload("res://scripts/studio/motion_library_panel.gd").new()
 var engine_vis: StudioEngineVisualizer
 var dope_sheet: StudioDopeSheet
 var left_stage_pane: VBoxContainer
@@ -27,8 +43,31 @@ var inspector_subtabs: TabContainer
 var triggers_zones_tab: StudioTriggersAndZonesTab
 var grid_wizard_tab: StudioGridWizardTab
 var frame_pixel_editor: StudioFramePixelEditor
+var settings_tab: StudioSettingsTab
+var _mcp_footer_btn: Button
 var clip_tags_edit: LineEdit
 var clip_next_opt: OptionButton
+var _2d_outliner_btns: HBoxContainer
+var _3d_outliner_btns: HBoxContainer
+var _add_3d_clip_btn: Button
+var _3d_views := HFlowContainer.new()
+var _face_view: Button
+var _torso_view: Button
+var _joint_view: Button
+var _large_stage: Button
+var _simulator: Control
+var _keyboard_hints := Label.new()
+var _rig_split: HSplitContainer
+var _stage_split: HSplitContainer
+var _split_offsets := {true:Vector2i.ZERO, false:Vector2i(530,225)}
+var _split_3d := false
+var _bone_search_row := HBoxContainer.new()
+var _bone_search := LineEdit.new()
+var _match_label := Label.new()
+var _bone_matches: Array[int] = []
+var _match_cursor := 0
+var _2d_pose_card_panel: Control
+var _2d_imp_card_panel: Control
 
 var _workspace_btns: Array[Button] = []
 
@@ -38,14 +77,29 @@ var _redo_manifests: Array[String] = []
 var _undo_btn: Button
 var _redo_btn: Button
 var _save_apply_btn: Button
+var _clone_btn: Button
+var _edit_controls: Array[Control] = []
+var _builtin_panel: Control
+var _builtin_description := Label.new()
+var _builtin_rules := ItemList.new()
+var _apply_json_btn: Button
 var _dirty_badge_lbl: Label
 var _feedback_icon_lbl: Label
 
-# Convenient aliases to canvas_view's rig & behavior
-var preview_rig: CharacterRigRuntime:
-	get: return canvas_view.preview_rig if canvas_view != null else null
+# Convenient aliases to active stage's rig & behavior (2D or 3D)
+var preview_rig: PetRigBase:
+	get:
+		if _is_3d_pet():
+			return canvas_3d_view.preview_rig if canvas_3d_view != null else null
+		return canvas_view.preview_rig if canvas_view != null else null
 var preview_behavior: BehaviorEngine:
-	get: return canvas_view.preview_behavior if canvas_view != null else null
+	get:
+		if _is_3d_pet():
+			return canvas_3d_view.preview_behavior if canvas_3d_view != null else null
+		return canvas_view.preview_behavior if canvas_view != null else null
+
+func _is_3d_pet() -> bool:
+	return str(working_manifest.get("rig_mode", "2d")) == "3d"
 
 var selected_node_idx := 0
 var active_clip_name := "idle"
@@ -54,6 +108,7 @@ var is_playing_clip_preview := false
 var copied_pose: Dictionary = {}
 
 var sim_wpm := 0.0
+var live_keys: CheckBox
 var _sim_accum := 0.0
 var _sim_counter := 0
 
@@ -63,6 +118,8 @@ var file_menu_btn: MenuButton
 var template_popup: PopupMenu
 var feedback_lbl: Label
 var sim_wpm_lbl: Label
+var idle_preview_menu: MenuButton
+var _preview_wpm_slider: HSlider
 var status_metrics_lbl: Label
 
 # Workspace 0: Rig Outliner & Inspector Subtab 1 (Part & Physics)
@@ -80,6 +137,12 @@ var rot_spin: SpinBox
 var scl_x_spin: SpinBox
 var scl_y_spin: SpinBox
 var variant_opt: OptionButton
+var _sequence := preload("res://scripts/studio/sprite_sequence_editor.gd").new()
+var _spring_enabled := CheckBox.new()
+var _include_in_hull := CheckBox.new()
+var _is_accessory := CheckBox.new()
+var _sprite_density: SpinBox
+var _smooth_sprite := CheckBox.new()
 var hframes_spin: SpinBox
 var vframes_spin: SpinBox
 var vfps_spin: SpinBox
@@ -89,6 +152,12 @@ var inertia_spin: SpinBox
 var float_amp_spin: SpinBox
 var float_freq_spin: SpinBox
 var glow_spin: SpinBox
+var _sprite_card: Control
+var _emitter_card: Control
+var _particle_count: SpinBox
+var _particle_lifetime: SpinBox
+var _particle_radius: SpinBox
+var _particle_color := ColorPickerButton.new()
 var _updating_part_ui := false
 
 # Workspace 0: Inspector Subtab 2 (Clip & Pose) & Timeline
@@ -113,11 +182,20 @@ var _updating_clip_ui := false
 
 # Workspace 4: Packages & Library widgets
 var library_list: ItemList
+var _library_names := {}
+var _delete_pet_btn: Button
+var _library_clone_btn: Button
+var _export_pet_id := ""
 var examples_list: ItemList
 var pack_inspector_lbl: RichTextLabel
 var new_pet_name_edit: LineEdit
 var metrics_summary_lbl: Label
 var _inspected_pack_path := ""
+var _catalog := preload("res://scripts/studio/pet_catalog_index.gd").new()
+var catalog_search := LineEdit.new()
+var catalog_mode := OptionButton.new()
+var _catalog_count := Label.new()
+var _install_pack_btn: Button
 
 # Workspace 5: Live JSON SDK Editor
 var json_editor: CodeEdit
@@ -129,8 +207,19 @@ var fd_export_pack: FileDialog
 var fd_import_pack: FileDialog
 var fd_ase_png: FileDialog
 var fd_ase_json: FileDialog
+var fd_create_3d_pet: FileDialog
+var fd_replace_3d_model: FileDialog
+var fd_import_vrma_clip: FileDialog
+var fd_export_baked_glb: FileDialog
+var fd_export_vrma: FileDialog
+var fd_export_motions: FileDialog
 var _pending_variant_name := "extra"
 var _pending_ase_png := ""
+var _workspace_layout: VBoxContainer
+
+# Small displays must still fit the tabs, the two inspectors and the timeline
+# without moving controls when changing tabs. Godot scales input and text too.
+const WORKSPACE_EXTENT := Vector2(1300, 836)
 
 func _init() -> void:
 	title = "Just Another Overlay Window — Pet Studio (.petpack)"
@@ -141,8 +230,35 @@ func _init() -> void:
 	borderless = false
 	always_on_top = false
 	unresizable = false
-	close_requested.connect(queue_free)
+	content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+	size_changed.connect(_fit_workspace)
+	close_requested.connect(_request_studio_close)
 	files_dropped.connect(_on_files_dropped)
+
+func _fit_workspace() -> void:
+	if _workspace_layout == null or size.x < 1 or size.y < 1:
+		return
+	var extent := WORKSPACE_EXTENT.max(_workspace_layout.get_combined_minimum_size() + Vector2(2, 2))
+	var factor := minf(1.0, minf(size.x / extent.x, size.y / extent.y))
+	if not is_equal_approx(content_scale_factor, factor):
+		content_scale_factor = factor
+
+func _request_studio_close() -> void:
+	var pending := frame_pixel_editor.drafts.pets() if frame_pixel_editor != null else []
+	if pending.is_empty() and not _is_dirty:
+		queue_free()
+		return
+	var confirm := ConfirmationDialog.new()
+	confirm.title = "Close Pet Studio"
+	confirm.dialog_text = "Discard unsaved changes?"
+	if not pending.is_empty():
+		confirm.dialog_text += "\nThere are pixel drafts in " + ", ".join(pending) + "."
+	confirm.ok_button_text = "Discard and close"
+	confirm.cancel_button_text = "Continue editing"
+	confirm.confirmed.connect(queue_free)
+	confirm.canceled.connect(confirm.queue_free)
+	add_child(confirm)
+	confirm.popup_centered()
 
 func setup_studio(app_ref: Node, initial_pet_id: String) -> void:
 	overlay_app = app_ref
@@ -151,7 +267,39 @@ func setup_studio(app_ref: Node, initial_pet_id: String) -> void:
 	_build_workspace_ui()
 	_build_file_dialogs()
 	load_pet_for_editing(initial_pet_id, false)
+	if overlay_app != null and overlay_app.metrics != null:
+		overlay_app.metrics.key_pressed.connect(_preview_key_down)
+		overlay_app.metrics.key_released.connect(_preview_key_up)
+		overlay_app.metrics.counters_updated.connect(_update_activity)
+		overlay_app.metrics.backend_changed.connect(func(_mode: String) -> void:
+			_update_activity(overlay_app.metrics.get_snapshot()))
+		_update_activity(overlay_app.metrics.get_snapshot())
+	else:
+		live_keys.disabled = true
 	show()
+
+## The visible stage shares the native counter without listening for the
+## actual text. A scrubbed frame, the WPM test and clip playback own their
+## own clocks. Editing elsewhere must leave the stage untouched.
+func _can_preview_keys() -> bool:
+	if not visible or not left_stage_pane.is_visible_in_tree() or not live_keys.button_pressed \
+			or is_playing_clip_preview or _is_active_stage_scrubbing() or sim_wpm > 1.0 or preview_behavior == null:
+		return false
+	for child in get_children():
+		if child is Window and child.exclusive and child.visible:
+			return false
+	return true
+
+func _preview_key_down(held: int, snapshot: Dictionary) -> void:
+	if _can_preview_keys():
+		preview_behavior.typing_response.mode = overlay_app.behavior.typing_response.mode
+		preview_behavior.on_key_press(snapshot,held)
+
+func _preview_key_up(held: int) -> void:
+	if _can_preview_keys():
+		preview_behavior.on_key_release(held)
+	elif preview_behavior != null:
+		preview_behavior.keys_held_count = 0
 
 func _center_on_primary_screen() -> void:
 	var scr := DisplayServer.get_primary_screen()
@@ -164,7 +312,11 @@ func _center_on_primary_screen() -> void:
 	position = u.position + (u.size - size) / 2
 
 func switch_workspace_mode(mode_idx: int) -> void:
-	var idx := clampi(mode_idx, 0, 5)
+	var idx := clampi(mode_idx, 0, WorkspaceMode.SETTINGS)
+	if _workspace_btns[idx].disabled:
+		if _read_only:
+			_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "info")
+		return
 	if right_tabs != null and right_tabs.current_tab != idx:
 		right_tabs.current_tab = idx
 	_apply_workspace_chrome_for_tab(idx)
@@ -172,57 +324,243 @@ func switch_workspace_mode(mode_idx: int) -> void:
 func _apply_workspace_chrome_for_tab(idx: int) -> void:
 	for i in range(_workspace_btns.size()):
 		_workspace_btns[i].set_pressed_no_signal(i == idx)
-	# Keep Live 2D Stage visible in Rig/Anim (0) and Triggers/Hitboxes (1);
-	# give 100% full window width to Multi-Grid (2), Pixel Editor (3), Packages (4), and JSON SDK (5)!
+	# Keep Live 2D/3D Stage visible in Rig/Anim (0) and Triggers/Hitboxes (1);
+	# give 100% full window width to Multi-Grid (2), Pixel Editor (3), Packages (4), JSON SDK (5), and Settings (6)!
 	if left_stage_pane != null:
 		left_stage_pane.visible = (idx == WorkspaceMode.RIG_AND_ANIM or idx == WorkspaceMode.TRIGGERS_AND_ZONES)
 	# Show Dope Sheet Timeline dock only in Rig & Animation mode so all other workspaces gain +215px vertical space!
 	if timeline_panel != null:
 		timeline_panel.visible = (idx == WorkspaceMode.RIG_AND_ANIM)
+	if canvas_view != null:
+		canvas_view.zones_workspace = idx == WorkspaceMode.TRIGGERS_AND_ZONES
 
 	if idx == WorkspaceMode.MULTI_GRID and grid_wizard_tab != null and grid_wizard_tab.sheet_img == null:
 		grid_wizard_tab.load_sample_grid()
 	elif idx == WorkspaceMode.PIXEL_EDITOR and frame_pixel_editor != null:
 		frame_pixel_editor.bind_pet_context(editing_pet_id, working_manifest, working_textures, selected_node_idx)
+	elif idx == WorkspaceMode.SETTINGS and settings_tab != null:
+		settings_tab.refresh_all()
 
 func load_pet_for_editing(pet_id: String, preserve_cam: bool = true) -> void:
 	var data := PetPackIO.load_pet(pet_id)
 	if data.is_empty():
 		return
+	if data.manifest.rig_mode == "3d":
+		var problem := canvas_3d_view.load_rig_data_3d(data.manifest, data.textures, data.models_3d, preserve_cam)
+		if not problem.is_empty():
+			_set_feedback(problem, "error")
+			_refresh_library_tab()
+			return
+		data.manifest.clips = canvas_3d_view.preview_rig.manifest.clips
+	if editing_pet_id != str(data.manifest.id):
+		motion_session.reset_clipboards()
+		_bone_search.clear()
+		_bone_matches.clear()
+		_match_label.text = ""
+		motion_transport.curve_button.button_pressed = false
+		motion_transport.query.clear()
+		motion_transport.track_mode.select(0)
+		dope_sheet.set_motion_filter(0,"")
 	editing_pet_id = str(data["manifest"]["id"])
+	_read_only = data.origin == "builtin"
 	working_manifest = (data["manifest"] as Dictionary).duplicate(true)
 	working_textures = (data["textures"] as Dictionary).duplicate()
-	var nodes: Array = working_manifest.get("nodes", [])
-	selected_node_idx = 0 if nodes.size() > 0 else -1
+	working_models_3d = (data.get("models_3d", {}) as Dictionary).duplicate()
+
+	var is_3d := _is_3d_pet()
+	if canvas_view != null:
+		canvas_view.visible = not is_3d
+	if canvas_3d_view != null:
+		canvas_3d_view.visible = is_3d
+		canvas_3d_view.preview_rig.sub_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_PARENT_VISIBLE if is_3d else SubViewport.UPDATE_DISABLED
+
+	if is_3d:
+		var bnames := canvas_3d_view.preview_rig.editable_targets()
+		var rig3 := canvas_3d_view.preview_rig
+		selected_node_idx = rig3.skeleton.find_bone(rig3.humanoid_to_skel.Hips) if rig3.humanoid_to_skel.has("Hips") else (0 if not bnames.is_empty() else -1)
+		canvas_3d_view.selected_bone_idx = maxi(0, selected_node_idx)
+		dope_sheet.set_3d_bone_names(bnames, not canvas_3d_view.preview_rig.expr_controller.bindings.is_empty())
+	else:
+		var nodes: Array = working_manifest.get("nodes", [])
+		selected_node_idx = 0 if nodes.size() > 0 else -1
+		canvas_view.selected_idx = selected_node_idx
+		canvas_view.load_rig_data(working_manifest, working_textures, preserve_cam)
+		dope_sheet.set_3d_bone_names([])
+
+	if engine_vis != null:
+		engine_vis.bind_engine(preview_rig, preview_behavior)
+
 	var clips: Dictionary = working_manifest.get("clips", {})
 	active_clip_name = "idle" if clips.has("idle") else (str(clips.keys()[0]) if not clips.is_empty() else "")
 	scrub_time = 0.0
 	is_playing_clip_preview = false
+	play_clip_btn.text = "▶ Play"
 	_undo_manifests.clear()
 	_redo_manifests.clear()
 	_mark_dirty(false)
 	_update_undo_buttons()
 
-	canvas_view.selected_idx = selected_node_idx
-	canvas_view.load_rig_data(working_manifest, working_textures, preserve_cam)
-	canvas_view.set_scrub_pose(active_clip_name, scrub_time, false)
+	_set_active_stage_scrub_pose(active_clip_name, scrub_time, false)
+	_sync_3d_ui_visibility()
+	_sync_pet_access()
+	if is_3d:
+		inspector_subtabs.current_tab = 3 if canvas_3d_view.preview_rig.humanoid_space != null else 2
 	_refresh_all_ui()
-	_set_feedback("Editando '%s' (%s) — Arrastra archivos .petpack o .png/.webp para importarlos." % [str(working_manifest["name"]), editing_pet_id], "info")
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY)
+		return
+	var mode_tag := "3D VRM/GLB" if is_3d else "2D"
+	_set_feedback("Editing '%s' (%s · %s) — Drag .petpack, .vrm, .glb, .vrma or .png/.webp." % [str(working_manifest["name"]), editing_pet_id, mode_tag], "info")
+
+func _set_active_stage_scrub_pose(clip_name: String, t_sec: float, scrubbing: bool) -> void:
+	if _is_3d_pet():
+		if canvas_3d_view != null:
+			canvas_3d_view.set_scrub_pose(clip_name, t_sec, scrubbing)
+	else:
+		if canvas_view != null:
+			canvas_view.set_scrub_pose(clip_name, t_sec, scrubbing)
+
+func _is_active_stage_scrubbing() -> bool:
+	return canvas_3d_view.is_scrubbing_mode if _is_3d_pet() else canvas_view.is_scrubbing_mode
+
+func _set_active_stage_scrubbing_flag(on: bool) -> void:
+	if _is_3d_pet():
+		canvas_3d_view.is_scrubbing_mode = on
+	else:
+		canvas_view.is_scrubbing_mode = on
+
+func _sync_3d_ui_visibility() -> void:
+	var is_3d := _is_3d_pet()
+	if _split_3d != is_3d:
+		# Keep the user's split positions independently for each workspace.
+		_split_offsets[_split_3d] = Vector2i(_stage_split.split_offset, _rig_split.split_offset)
+		_split_3d = is_3d
+		left_stage_pane.size_flags_horizontal = Control.SIZE_EXPAND_FILL if is_3d else Control.SIZE_FILL
+		left_stage_pane.size_flags_stretch_ratio = 0.79 if is_3d else 1.0
+		_rig_split.get_child(0).size_flags_stretch_ratio = 0.82 if is_3d else 1.0
+		_stage_split.split_offset = _split_offsets[is_3d].x
+		_rig_split.split_offset = _split_offsets[is_3d].y
+	_keyboard_hints.text = "F focus · I hands · K record · Ctrl+C/V · Ctrl+Z/Y" if is_3d else "Space play · G/R/S/P/H tools · Ctrl+Z/Y · Ctrl+S"
+	var compact := is_3d and _large_stage.button_pressed
+	_simulator.visible = not compact
+	engine_vis.visible = not compact
+	if _2d_outliner_btns != null:
+		_2d_outliner_btns.visible = not is_3d and not _read_only
+	if _3d_outliner_btns != null:
+		_3d_outliner_btns.visible = is_3d and not _read_only
+		_3d_views.visible = is_3d and not _read_only
+		_face_view.visible = is_3d and not canvas_3d_view.preview_rig.resolve_bone_name("Head").is_empty()
+		var can_retarget := is_3d and canvas_3d_view.preview_rig.skeleton != null
+		var articulated := is_3d and canvas_3d_view.preview_rig.parts.ids.size() > 1
+		_bone_search_row.visible = (can_retarget or articulated) and not _read_only
+		_bone_search.placeholder_text = "Find moving part…" if articulated else "Find bone…"
+		_bone_search.accessibility_name = "Search by part name" if articulated else "Search by bone or humanoid name"
+		_bone_search.tooltip_text = "Enter advances. Double-click to focus on a part." if articulated else "Try Head, Hips or LeftHand. Enter advances and double-click opens the pose."
+		if is_3d and not can_retarget:
+			_keyboard_hints.text = "F focus · R rotate · G move · K record · Ctrl+Z/Y"
+		_torso_view.visible = _face_view.visible
+		_joint_view.visible = can_retarget or articulated
+		_add_3d_clip_btn.visible = can_retarget
+		var menu := file_menu_btn.get_popup()
+		menu.set_item_disabled(menu.get_item_index(22), _read_only or not can_retarget)
+	if _2d_pose_card_panel != null:
+		_2d_pose_card_panel.visible = not is_3d
+	if _2d_imp_card_panel != null:
+		_2d_imp_card_panel.visible = not is_3d
+	if inspector_subtabs != null and inspector_subtabs.get_tab_count() >= 3:
+		var library := is_3d and canvas_3d_view.preview_rig.humanoid_space != null
+		motion_transport.visible = is_3d and not _read_only
+		if not motion_transport.visible:
+			motion_transport.curve_button.button_pressed = false
+		dope_sheet.custom_minimum_size.y = 133 if is_3d else 168
+		if not library and inspector_subtabs.current_tab == 3:
+			inspector_subtabs.current_tab = 1
+		inspector_subtabs.set_tab_hidden(3, not library)
+		inspector_subtabs.set_tab_title(1, "Clip" if is_3d else "🎬 Clip, Pose, and Impulse")
+		inspector_subtabs.set_tab_title(2, "Model and IK" if library else "3D Model")
+		inspector_subtabs.set_tab_hidden(0, is_3d)
+		inspector_subtabs.set_tab_hidden(2, not is_3d)
+		if is_3d and inspector_subtabs.current_tab == 0:
+			inspector_subtabs.current_tab = 2
+		elif (not is_3d) and inspector_subtabs.current_tab == 2:
+			inspector_subtabs.current_tab = 0
+	if _workspace_btns.size() >= 4:
+		_workspace_btns[WorkspaceMode.MULTI_GRID].disabled = is_3d
+		_workspace_btns[WorkspaceMode.PIXEL_EDITOR].disabled = is_3d or _read_only
+
+func _sync_pet_access() -> void:
+	for control in _edit_controls:
+		control.visible = not _read_only
+	_save_apply_btn.disabled = _read_only
+	_clone_btn.visible = _read_only
+	pet_name_edit.editable = not _read_only
+	pet_desc_edit.editable = not _read_only
+	json_editor.editable = not _read_only
+	_apply_json_btn.disabled = _read_only
+	grid_wizard_tab.btn_convert_current.disabled = _read_only
+	var menu := file_menu_btn.get_popup()
+	menu.set_item_disabled(menu.get_item_index(20), _read_only)
+	_workspace_btns[WorkspaceMode.TRIGGERS_AND_ZONES].disabled = _read_only
+	_workspace_btns[WorkspaceMode.RIG_AND_ANIM].text = "Preview" if _read_only else "🎭 Rig & Animation"
+	if _workspace_btns[right_tabs.current_tab].disabled:
+		switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
+	_builtin_panel.visible = _read_only
+	if _read_only:
+		_builtin_description.text = str(working_manifest.description).strip_edges()
+		_builtin_rules.clear()
+		var markers := {}
+		for cue in preview_behavior.idle_cues():
+			markers[cue.rule] = cue
+		for rule in working_manifest.triggers:
+			var clips := ", ".join(PackedStringArray(rule.play.clips))
+			var cue: Dictionary = markers.get(rule.id,{})
+			var title := str(cue.get("title",rule.name))
+			var idx := _builtin_rules.add_item("%s   →   %s" % [title, clips])
+			_builtin_rules.set_item_disabled(idx, not rule.enabled)
+			_builtin_rules.set_item_metadata(idx,{"clips":rule.play.clips,"at":cue.get("seconds",0.0)})
 
 func _mark_dirty(dirty: bool) -> void:
 	_is_dirty = dirty
+	_refresh_dirty_badge()
+
+func _refresh_dirty_badge() -> void:
+	var pending := frame_pixel_editor.drafts.count(editing_pet_id) if frame_pixel_editor else 0
+	var dirty := _is_dirty or pending > 0
 	if _dirty_badge_lbl != null:
-		if _is_dirty:
-			_dirty_badge_lbl.text = "● Cambios sin guardar"
+		if _read_only:
+			_dirty_badge_lbl.text = "Built-in · Read-only"
+			_dirty_badge_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
+		elif dirty:
+			_dirty_badge_lbl.text = "● Unsaved changes" if pending == 0 else "● Unsaved cells · %d" % pending
 			_dirty_badge_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_AMBER)
 		else:
-			_dirty_badge_lbl.text = "✔ Sincronizado con Overlay"
+			_dirty_badge_lbl.text = "Custom · No changes"
 			_dirty_badge_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_EMERALD)
 	if _save_apply_btn != null:
-		_save_apply_btn.text = "💾 Guardar en Overlay ●" if _is_dirty else "💾 Guardar en Overlay"
+		_save_apply_btn.text = "💾 Save to Overlay ●" if dirty else "💾 Save to Overlay"
+
+func _snapshot_text() -> String:
+	if _is_3d_pet():
+		return JSON.stringify([working_manifest, active_clip_name, scrub_time, selected_node_idx], "", true, true)
+	return JSON.stringify(working_manifest)
+
+func _restore_snapshot(data: String) -> Dictionary:
+	var parsed = JSON.parse_string(data)
+	if parsed is Array:
+		active_clip_name = str(parsed[1])
+		scrub_time = float(parsed[2])
+		selected_node_idx = int(parsed[3])
+		dope_sheet.motion_selection.clear()
+		canvas_3d_view.is_scrubbing_mode = true
+		is_playing_clip_preview = false
+		play_clip_btn.text = "▶ Play"
+		return parsed[0]
+	return parsed
 
 func push_undo_snapshot() -> void:
-	var snap := JSON.stringify(working_manifest)
+	if _read_only:
+		return
+	var snap := _snapshot_text()
 	if not _undo_manifests.is_empty() and _undo_manifests[_undo_manifests.size() - 1] == snap:
 		return
 	_undo_manifests.append(snap)
@@ -235,51 +573,63 @@ func push_undo_snapshot() -> void:
 func undo_manifest() -> void:
 	if _undo_manifests.is_empty():
 		return
-	_redo_manifests.append(JSON.stringify(working_manifest))
+	_redo_manifests.append(_snapshot_text())
 	var prev_json: String = _undo_manifests.pop_back()
-	var parsed = JSON.parse_string(prev_json)
+	var parsed := _restore_snapshot(prev_json)
 	if parsed is Dictionary:
 		working_manifest = parsed
-		selected_node_idx = clampi(selected_node_idx, 0, maxi(0, (working_manifest.get("nodes", []) as Array).size() - 1))
+		if not _is_3d_pet():
+			selected_node_idx = clampi(selected_node_idx, 0, maxi(0, (working_manifest.get("nodes", []) as Array).size() - 1))
 		_rebuild_rig_preserving_state()
 		_refresh_all_ui()
 		_mark_dirty(true)
-		_set_feedback("Deshacer aplicado (%d pasos disponibles)." % _undo_manifests.size(), "info")
+		_set_feedback("Undo applied (%d steps available)." % _undo_manifests.size(), "info")
 	_update_undo_buttons()
 
 func redo_manifest() -> void:
 	if _redo_manifests.is_empty():
 		return
-	_undo_manifests.append(JSON.stringify(working_manifest))
+	_undo_manifests.append(_snapshot_text())
 	var nxt_json: String = _redo_manifests.pop_back()
-	var parsed = JSON.parse_string(nxt_json)
+	var parsed := _restore_snapshot(nxt_json)
 	if parsed is Dictionary:
 		working_manifest = parsed
-		selected_node_idx = clampi(selected_node_idx, 0, maxi(0, (working_manifest.get("nodes", []) as Array).size() - 1))
+		if not _is_3d_pet():
+			selected_node_idx = clampi(selected_node_idx, 0, maxi(0, (working_manifest.get("nodes", []) as Array).size() - 1))
 		_rebuild_rig_preserving_state()
 		_refresh_all_ui()
 		_mark_dirty(true)
-		_set_feedback("Rehacer aplicado.", "info")
+		_set_feedback("Redo applied.", "info")
 	_update_undo_buttons()
 
 func _update_undo_buttons() -> void:
 	if _undo_btn != null:
 		_undo_btn.disabled = _undo_manifests.is_empty()
-		_undo_btn.tooltip_text = "Deshacer (Ctrl+Z) — %d pasos" % _undo_manifests.size()
+		_undo_btn.tooltip_text = "Undo (Ctrl+Z) — %d steps" % _undo_manifests.size()
 	if _redo_btn != null:
 		_redo_btn.disabled = _redo_manifests.is_empty()
-		_redo_btn.tooltip_text = "Rehacer (Ctrl+Y) — %d pasos" % _redo_manifests.size()
+		_redo_btn.tooltip_text = "Redo (Ctrl+Y) — %d steps" % _redo_manifests.size()
 
 func convert_current_pet_to_native() -> void:
-	PetPackIO.save_pet_manifest(editing_pet_id, working_manifest)
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		return
+	if not _save_pixel_drafts():
+		return
+	if PetPackIO.save_pet_manifest(editing_pet_id, working_manifest) != OK:
+		_set_feedback("Could not save the pet before splitting the sheets.", "error")
+		return
 	var res := AssetGridImporter.convert_pet_strips_to_native_frames(editing_pet_id)
 	if bool(res.get("ok", false)):
 		load_pet_for_editing(editing_pet_id, true)
 		if overlay_app != null:
 			overlay_app.load_and_activate_pet(editing_pet_id)
-		_set_feedback("Convertido al modo nativo: %d frames individuales creados con keyframes ◆ en la línea de tiempo." % int(res.get("unpacked_frames", 0)), "success")
+		var note := "%d individual frames on the timeline." % int(res.unpacked_frames)
+		if int(res.get("dynamic_variants", 0)) > 0:
+			note += " %d variants controlled by pointer or clicks are retained." % int(res.dynamic_variants)
+		_set_feedback(note, "success")
 	else:
-		_set_feedback("No se pudo desglosar a frames nativos: " + str(res.get("error", "")), "error")
+		_set_feedback("Could not split to native frames: " + str(res.get("error", "")), "error")
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
@@ -288,22 +638,48 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	var typing_in_text := (focus_owner is LineEdit) or (focus_owner is CodeEdit) or (focus_owner is TextEdit)
 	var kev := event as InputEventKey
 
+	if not typing_in_text and _is_3d_pet() and not _read_only and right_tabs.current_tab == WorkspaceMode.RIG_AND_ANIM:
+		if not kev.ctrl_pressed and not kev.alt_pressed and kev.keycode in [KEY_F, KEY_I, KEY_K, KEY_X, KEY_Y, KEY_Z, KEY_V]:
+			match kev.keycode:
+				KEY_F: canvas_3d_view.frame_selected()
+				KEY_I: canvas_3d_view.set_tool_mode(StudioCanvas3DView.ToolMode3D.HAND_IK)
+				KEY_K: _record_keyframe_for_selected_part()
+				KEY_V: _large_stage.button_pressed = not _large_stage.button_pressed
+				_: canvas_3d_view.set_active_axis([KEY_X, KEY_Y, KEY_Z].find(kev.keycode))
+			set_input_as_handled()
+			return
+		if kev.ctrl_pressed and kev.keycode in [KEY_C, KEY_V]:
+			motion_session.key_command("copy" if kev.keycode == KEY_C else "paste")
+			set_input_as_handled()
+			return
+		if kev.keycode in [KEY_COMMA, KEY_PERIOD]:
+			motion_transport.step(-1 if kev.keycode == KEY_COMMA else 1)
+			set_input_as_handled()
+			return
 	if kev.ctrl_pressed:
 		if kev.keycode == KEY_Z and not kev.shift_pressed and not typing_in_text:
-			undo_manifest()
+			if right_tabs.current_tab == WorkspaceMode.PIXEL_EDITOR:
+				frame_pixel_editor.undo_pixel_edit()
+			else:
+				undo_manifest()
 			set_input_as_handled()
 		elif (kev.keycode == KEY_Y or (kev.keycode == KEY_Z and kev.shift_pressed)) and not typing_in_text:
-			redo_manifest()
+			if right_tabs.current_tab == WorkspaceMode.PIXEL_EDITOR:
+				frame_pixel_editor.redo_pixel_edit()
+			else:
+				redo_manifest()
 			set_input_as_handled()
 		elif kev.keycode == KEY_S:
 			_save_and_apply_to_overlay()
 			set_input_as_handled()
-		elif kev.keycode >= KEY_1 and kev.keycode <= KEY_6:
+		elif kev.keycode >= KEY_1 and kev.keycode <= KEY_7:
 			switch_workspace_mode(int(kev.keycode - KEY_1))
 			set_input_as_handled()
 		return
 
 	if typing_in_text:
+		return
+	if _read_only and kev.keycode not in [KEY_SPACE, KEY_LEFT, KEY_RIGHT]:
 		return
 
 	match kev.keycode:
@@ -317,68 +693,114 @@ func _unhandled_key_input(event: InputEvent) -> void:
 			_step_to_adjacent_keyframe(1)
 			set_input_as_handled()
 		KEY_DELETE:
-			var nodes: Array = working_manifest.get("nodes", [])
-			if selected_node_idx >= 0 and selected_node_idx < nodes.size():
-				push_undo_snapshot()
-				_delete_keyframe_at_timestamp(str(nodes[selected_node_idx]["id"]), scrub_time)
+			if _is_3d_pet():
+				motion_session.key_command("erase")
 				set_input_as_handled()
+			else:
+				var nodes: Array = working_manifest.get("nodes", [])
+				if selected_node_idx >= 0 and selected_node_idx < nodes.size():
+					_delete_keyframe_at_timestamp(str(nodes[selected_node_idx]["id"]), scrub_time)
+					set_input_as_handled()
 		KEY_G:
-			canvas_view.set_tool_mode(StudioCanvasView.ToolMode.MOVE)
+			if _is_3d_pet():
+				canvas_3d_view.set_tool_mode(StudioCanvas3DView.ToolMode3D.MOVE_BONE)
+			else:
+				canvas_view.set_tool_mode(StudioCanvasView.ToolMode.MOVE)
 		KEY_R:
-			canvas_view.set_tool_mode(StudioCanvasView.ToolMode.ROTATE)
+			if _is_3d_pet():
+				canvas_3d_view.set_tool_mode(StudioCanvas3DView.ToolMode3D.ROTATE_FK)
+			else:
+				canvas_view.set_tool_mode(StudioCanvasView.ToolMode.ROTATE)
 		KEY_S:
-			canvas_view.set_tool_mode(StudioCanvasView.ToolMode.SCALE)
+			if not _is_3d_pet():
+				canvas_view.set_tool_mode(StudioCanvasView.ToolMode.SCALE)
 		KEY_P:
-			canvas_view.set_tool_mode(StudioCanvasView.ToolMode.PIVOT)
+			if not _is_3d_pet():
+				canvas_view.set_tool_mode(StudioCanvasView.ToolMode.PIVOT)
 		KEY_H:
-			canvas_view.set_tool_mode(StudioCanvasView.ToolMode.HITBOX)
+			if not _is_3d_pet():
+				canvas_view.set_tool_mode(StudioCanvasView.ToolMode.HITBOX)
 
 func _step_to_adjacent_keyframe(dir: int) -> void:
 	if dope_sheet == null or active_clip_name.is_empty():
 		return
 	is_playing_clip_preview = false
-	play_clip_btn.text = "▶ Reproducir"
+	play_clip_btn.text = "▶ Play"
 	scrub_time = dope_sheet.get_adjacent_keyframe_time(scrub_time, dir)
 	dope_sheet.set_playhead(scrub_time)
 	time_readout_lbl.text = "%.2f / %.2fs" % [scrub_time, dope_sheet._get_duration()]
-	canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
+	_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
 	_sample_pose_into_kf_spins()
 
 func _rebuild_rig_preserving_state() -> void:
-	canvas_view.selected_idx = selected_node_idx
-	canvas_view.load_rig_data(working_manifest, working_textures, true)
-	if canvas_view.is_scrubbing_mode and not active_clip_name.is_empty():
-		canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
+	var is_3d := _is_3d_pet()
+	if canvas_view != null:
+		canvas_view.visible = not is_3d
+	if canvas_3d_view != null:
+		canvas_3d_view.visible = is_3d
+		canvas_3d_view.preview_rig.sub_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_PARENT_VISIBLE if is_3d else SubViewport.UPDATE_DISABLED
+
+	if is_3d:
+		var problem := canvas_3d_view.load_rig_data_3d(working_manifest, working_textures, working_models_3d, true)
+		if not problem.is_empty():
+			_set_feedback(problem, "error")
+			return
+		var bnames := canvas_3d_view.preview_rig.editable_targets()
+		selected_node_idx = clampi(selected_node_idx, 0, maxi(0, bnames.size() - 1))
+		canvas_3d_view.selected_bone_idx = selected_node_idx
+		if not working_manifest.clips.has(active_clip_name):
+			active_clip_name = "idle" if working_manifest.clips.has("idle") else str(working_manifest.clips.keys()[0])
+			scrub_time = 0.0
+		dope_sheet.set_3d_bone_names(bnames, not canvas_3d_view.preview_rig.expr_controller.bindings.is_empty())
+		if canvas_3d_view.is_scrubbing_mode and not active_clip_name.is_empty():
+			canvas_3d_view.set_scrub_pose(active_clip_name, scrub_time, true)
+		if vrm_3d_panel != null:
+			vrm_3d_panel.bind_3d_context(working_manifest, canvas_3d_view.preview_rig, selected_node_idx)
+	else:
+		canvas_view.selected_idx = selected_node_idx
+		canvas_view.load_rig_data(working_manifest, working_textures, true)
+		dope_sheet.set_3d_bone_names([])
+		if canvas_view.is_scrubbing_mode and not active_clip_name.is_empty():
+			canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
+
+	if engine_vis != null:
+		engine_vis.bind_engine(preview_rig, preview_behavior)
+	_sync_3d_ui_visibility()
 	dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
+	dope_sheet.set_playhead(scrub_time)
+	_refresh_motion_panel()
 
 func _process(delta: float) -> void:
-	if is_playing_clip_preview and preview_rig != null and preview_rig.posture_player.is_playing():
-		scrub_time = preview_rig.posture_player.current_animation_position
-		dope_sheet.set_playhead(scrub_time)
-		time_readout_lbl.text = "%.2f / %.2fs" % [scrub_time, dope_sheet._get_duration()]
+	if motion_transport.visible:
+		motion_transport.reflect_time(scrub_time)
+	if is_playing_clip_preview and preview_rig != null:
+		var ch0 := preview_rig.get_channel_playback_status(0)
+		if bool(ch0.get("active", false)):
+			scrub_time = float(ch0.get("pos", 0.0))
+			dope_sheet.set_playhead(scrub_time)
+			time_readout_lbl.text = "%.2f / %.2fs" % [scrub_time, dope_sheet._get_duration()]
+		elif _is_3d_pet():
+			scrub_time = dope_sheet._get_duration()
+			dope_sheet.set_playhead(scrub_time)
+			_toggle_clip_playback()
 	elif sim_wpm > 1.0 and preview_behavior != null:
-		canvas_view.is_scrubbing_mode = false
+		_set_active_stage_scrubbing_flag(false)
 		var keys_per_sec := (sim_wpm * 5.0) / 60.0
 		_sim_accum += delta * keys_per_sec
 		while _sim_accum >= 1.0:
 			_sim_accum -= 1.0
 			_sim_counter += 1
 			preview_behavior.on_key_press({"keys_today": _sim_counter})
+			preview_behavior.on_key_release()
 
-	if overlay_app != null and overlay_app.metrics != null:
-		var snap: Dictionary = overlay_app.metrics.get_snapshot()
-		var short_txt := "%s · Hoy: %d teclas / %d clics" % [str(snap["backend"]), int(snap["keys_today"]), int(snap["clicks_today"])]
-		if status_metrics_lbl != null:
-			status_metrics_lbl.text = short_txt
-		if metrics_summary_lbl != null:
-			metrics_summary_lbl.text = (
-				"Backend Linux: %s  ·  Hoy: %d teclas / %d clics  ·  Sesión: %d teclas / %d clics  ·  Histórico: %d teclas"
-			) % [
-				str(snap["backend"]),
-				int(snap["keys_today"]), int(snap["clicks_today"]),
-				int(snap["keys_session"]), int(snap["clicks_session"]),
-				int(snap["keys_lifetime"])
-			]
+func _update_activity(snap: Dictionary) -> void:
+	var counter: MetricsClient = overlay_app.metrics
+	var today := "%d keys · %d clicks" % [snap.keys_today, snap.clicks_today]
+	status_metrics_lbl.text = "%s   /   %s" % [counter.source_name(), today]
+	status_metrics_lbl.tooltip_text = counter.source_hint()
+	metrics_summary_lbl.text = "Today   %s     /     Session   %d keys · %d clicks     /     All time   %d keys" % [
+		today, snap.keys_session, snap.clicks_session, snap.keys_lifetime]
+	settings_tab.show_activity(snap)
 
 # ---------------------------------------------------------------------------
 # Consolidated Studio UI Construction (StudioTheme + Adaptive Workspaces)
@@ -395,6 +817,8 @@ func _build_workspace_ui() -> void:
 	root_ctrl.add_child(bg)
 
 	var outer_vbox := VBoxContainer.new()
+	_workspace_layout = outer_vbox
+	outer_vbox.minimum_size_changed.connect(_fit_workspace, CONNECT_DEFERRED)
 	outer_vbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	outer_vbox.add_theme_constant_override("separation", 0)
 	root_ctrl.add_child(outer_vbox)
@@ -417,6 +841,7 @@ func _build_workspace_ui() -> void:
 	body_margin.add_child(vsplit)
 
 	var hsplit := HSplitContainer.new()
+	_stage_split = hsplit
 	hsplit.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	hsplit.split_offset = 530
 	vsplit.add_child(hsplit)
@@ -437,12 +862,13 @@ func _build_workspace_ui() -> void:
 		dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
 	)
 	canvas_view.part_transformed.connect(_on_canvas_gizmo_transformed)
+	canvas_view.hitbox_edit_started.connect(push_undo_snapshot)
 	canvas_view.hitbox_edited.connect(func(hb_idx: int, new_rect: Rect2, committed: bool) -> void:
-		if committed:
-			push_undo_snapshot()
+		if _read_only:
+			return
 		var hbs: Array = working_manifest.get("hitboxes", [])
 		if hb_idx >= 0 and hb_idx < hbs.size():
-			hbs[hb_idx]["rect"] = [new_rect.position.x, new_rect.position.y, new_rect.size.x, new_rect.size.y]
+			PetSchema.Zone2D.set_bounds(hbs[hb_idx], new_rect)
 			preview_rig.manifest["hitboxes"] = hbs
 			if triggers_zones_tab != null:
 				triggers_zones_tab.update_selected_hitbox_from_canvas(hb_idx)
@@ -451,6 +877,48 @@ func _build_workspace_ui() -> void:
 				_sync_json_editor_from_manifest()
 	)
 	left_stage_pane.add_child(canvas_view)
+
+	canvas_3d_view = StudioCanvas3DView.new()
+	canvas_3d_view.visible = false
+	canvas_3d_view.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	canvas_3d_view.bone_selected.connect(func(bidx: int, _bname: String) -> void:
+		selected_node_idx = bidx
+		_refresh_parts_selection_only()
+		if vrm_3d_panel != null:
+			vrm_3d_panel.set_selected_bone_index(bidx)
+		dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
+	)
+	canvas_3d_view.pose_edit_started.connect(func() -> void:
+		is_playing_clip_preview = false
+		play_clip_btn.text = "▶ Play"
+		_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
+	)
+	canvas_3d_view.bone_transformed.connect(_on_canvas_3d_bone_transformed)
+	canvas_3d_view.camera_framed_for_overlay.connect(func(cpos: Vector3, ctgt: Vector3, fov: float) -> void:
+		if _read_only:
+			return
+		push_undo_snapshot()
+		var projection := canvas_3d_view.preview_rig.camera_3d.projection
+		working_manifest.camera_3d.projection = "orthogonal" if projection == Camera3D.PROJECTION_ORTHOGONAL else "perspective"
+		working_manifest["camera_3d"]["position"] = [cpos.x, cpos.y, cpos.z]
+		working_manifest["camera_3d"]["target"] = [ctgt.x, ctgt.y, ctgt.z]
+		working_manifest["camera_3d"]["fov_deg"] = snappedf(fov, 0.5)
+		canvas_3d_view.preview_rig.manifest.camera_3d = working_manifest.camera_3d.duplicate()
+		_sync_json_editor_from_manifest()
+		_set_feedback("3D camera frame saved for the Overlay (Ctrl+S to apply to desktop).", "success")
+	)
+	canvas_3d_view.ik_baked_to_fk.connect(func(solved_quats: Dictionary) -> void:
+		if _read_only or active_clip_name.is_empty():
+			return
+		push_undo_snapshot()
+		for bname in solved_quats.keys():
+			_write_3d_bone_keyframe(str(bname), scrub_time, solved_quats[bname] as Quaternion, Vector3.ZERO, false)
+		canvas_3d_view.is_scrubbing_mode = true
+		_rebuild_rig_preserving_state()
+		_sync_json_editor_from_manifest()
+		_set_feedback("IK pose baked into %d FK bones in t=%.2fs." % [solved_quats.size(), scrub_time], "success")
+	)
+	left_stage_pane.add_child(canvas_3d_view)
 
 	_build_simulator_strip(left_stage_pane)
 
@@ -474,6 +942,7 @@ func _build_workspace_ui() -> void:
 	_build_workspace_3_frame_pixel_editor(right_tabs)
 	_build_workspace_4_packages_and_library(right_tabs)
 	_build_workspace_5_json_sdk(right_tabs)
+	_build_workspace_6_settings(right_tabs)
 
 	# 3. LOWER DOCK: Multi-Track Graphical Dope Sheet Timeline (Visible in Mode 0)
 	_build_bottom_timeline_pane(vsplit)
@@ -501,17 +970,22 @@ func _build_top_header(parent: VBoxContainer) -> void:
 	bar.add_child(title_lbl)
 
 	top_pet_opt = OptionButton.new()
-	top_pet_opt.custom_minimum_size = Vector2(165, 30)
-	top_pet_opt.tooltip_text = "Cambiar mascota activa en el Studio"
+	top_pet_opt.fit_to_longest_item = false
+	top_pet_opt.clip_text = true
+	top_pet_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	top_pet_opt.custom_minimum_size = Vector2(191, 30)
+	top_pet_opt.tooltip_text = "Change active pet in the Studio"
 	top_pet_opt.item_selected.connect(func(idx: int) -> void:
 		var pid := str(top_pet_opt.get_item_metadata(idx))
 		load_pet_for_editing(pid, false)
 	)
 	bar.add_child(top_pet_opt)
+	create_2d_button = _add_btn(bar,"+ New",_create_2d)
+	create_2d_button.tooltip_text = "Start with a picture or a Sprite Forge animation"
 
-	# Consolidated "Archivo ▾" menu replaces 4 wide top-bar buttons to eliminate horizontal clutter!
+	# Keep file actions together so the header fits at smaller window sizes.
 	file_menu_btn = MenuButton.new()
-	file_menu_btn.text = "Archivo ▾"
+	file_menu_btn.text = "File ▾"
 	file_menu_btn.flat = false
 	var fpop := file_menu_btn.get_popup()
 	fpop.theme = StudioTheme.get_theme()
@@ -523,18 +997,26 @@ func _build_top_header(parent: VBoxContainer) -> void:
 	for i in range(tpls.size()):
 		template_popup.add_item(str(tpls[i]["title"]), i)
 		template_popup.set_item_metadata(i, str(tpls[i]["id"]))
+		template_popup.set_item_tooltip(i, str(tpls[i]["desc"]))
 	template_popup.id_pressed.connect(_on_create_from_template_id)
 	fpop.add_child(template_popup)
 
-	fpop.add_submenu_node_item("+ Nueva desde plantilla", template_popup, 1)
-	fpop.add_item("⎘ Duplicar mascota actual", 2)
+	fpop.add_item("+ New 2D pet from artwork…",14)
+	fpop.add_submenu_node_item("+ New from template", template_popup, 1)
+	fpop.add_item("+ New 3D pet from .vrm / .glb...", 13)
+	fpop.add_item("⎘ Clone current pet", 2)
 	fpop.add_separator()
-	fpop.add_item("📥 Importar paquete .petpack...", 10)
-	fpop.add_item("📦 Exportar paquete .petpack...", 11)
-	fpop.add_item("📂 Abrir carpeta de mascotas...", 12)
+	fpop.add_item("📥 Import .petpack package...", 10)
+	fpop.add_item("📦 Export .petpack package...", 11)
+	fpop.add_item("📂 Open Pets Folder...", 12)
 	fpop.add_separator()
-	fpop.add_item("🎞 Importar hoja Aseprite (PNG + JSON)...", 20)
-	fpop.add_item("🧩 Abrir asistente Multi-Grid...", 21)
+	fpop.add_item("🎞 Import 3D animation (.vrma / .glb)...", 22)
+	fpop.add_item("📤 Export model + clips to baked .glb...", 23)
+	fpop.add_separator()
+	fpop.add_item("🎞 Import Aseprite sheet (PNG + JSON)...", 20)
+	fpop.add_item("🧩 Open Multi-Grid Wizard...", 21)
+	fpop.add_separator()
+	fpop.add_item("⚙ Settings and Studio MCP...", 30)
 	fpop.id_pressed.connect(_on_file_menu_action)
 	bar.add_child(file_menu_btn)
 
@@ -552,12 +1034,13 @@ func _build_top_header(parent: VBoxContainer) -> void:
 	nav_tray.add_child(nav_row)
 
 	var modes := [
-		["🎭 Rig y Anim", "Jerarquía de piezas, físicas 2D, poses y línea de tiempo (Ctrl+1)"],
-		["⚡ Triggers", "Zonas clickeables sobre la mascota y reglas booleanas AND/OR/NOT (Ctrl+2)"],
-		["🧩 Multi-Grid", "Importador Multi-Grid con celda dinámica y exportador de lienzo vacío PNG (Ctrl+3)"],
-		["🎨 Píxel", "Editor nativo de fotogramas al píxel con alineación 1px y calco (Ctrl+4)"],
-		["📦 Paquetes", "Biblioteca local e inspector de seguridad .petpack (Ctrl+5)"],
-		["{ } JSON", "Manifiesto declarativo manifest.json en vivo (Ctrl+6)"]
+		["🎭 Rig & Animation", "Piece hierarchy, 2D/3D physics, poses, and timeline (Ctrl+1)"],
+		["⚡ Triggers", "Clickable zones on the pet and boolean rules AND/OR/NOT (Ctrl+2)"],
+		["🧩 Multi-Grid", "Multi-Grid importer with dynamic cell and empty canvas PNG exporter (Ctrl+3)"],
+		["Pixel", "Native pixel frame editor with 1px alignment and tracing (Ctrl+4)"],
+		["Packages", "Local library and .petpack security inspector (Ctrl+5)"],
+		["{ } JSON", "Live declarative manifest.json (Ctrl+6)"],
+		["⚙ Settings", "Application settings, Studio MCP server activation, and guidance for Codex and Antigravity (Ctrl+7)"]
 	]
 	for i in range(modes.size()):
 		var mb := Button.new()
@@ -579,32 +1062,48 @@ func _build_top_header(parent: VBoxContainer) -> void:
 	_redo_btn = _add_btn(bar, "↷", redo_manifest)
 
 	_save_apply_btn = Button.new()
-	_save_apply_btn.text = "💾 Guardar en Overlay"
-	_save_apply_btn.tooltip_text = "Guardar manifest.json y recargar inmediatamente en la mascota del escritorio (Ctrl+S)"
+	_save_apply_btn.text = "💾 Save to Overlay"
+	_save_apply_btn.tooltip_text = "Save manifest.json and reload immediately in the desktop pet (Ctrl+S)"
 	StudioTheme.style_button(_save_apply_btn, "primary")
 	_save_apply_btn.pressed.connect(_save_and_apply_to_overlay)
 	bar.add_child(_save_apply_btn)
+	_clone_btn = _add_btn(bar, "Clone and Edit", _clone_current_pet)
+	_clone_btn.tooltip_text = "Create and open a custom copy of this pet"
+	StudioTheme.style_button(_clone_btn, "primary")
+	_edit_controls.append_array([_undo_btn, _redo_btn, _save_apply_btn])
 
 func _on_file_menu_action(id: int) -> void:
 	match id:
 		2:
-			var nm := str(working_manifest.get("name", "Mascota")) + " Copia"
-			var nid := PetPackIO.duplicate_pet(editing_pet_id, nm, nm)
-			if not nid.is_empty():
-				load_pet_for_editing(nid, false)
-				_set_feedback("Mascota duplicada como '%s'." % nid, "success")
+			_clone_current_pet()
 		10:
 			fd_import_pack.current_dir = ProjectSettings.globalize_path(PetTemplatesAndImporters.EXAMPLES_DIR)
 			fd_import_pack.popup_centered_ratio(0.68)
 		11:
-			fd_export_pack.current_file = editing_pet_id + ".petpack"
-			fd_export_pack.popup_centered_ratio(0.68)
+			_choose_export_path(editing_pet_id)
 		12:
 			open_pets_directory("")
+		13:
+			fd_create_3d_pet.popup_centered_ratio(0.68)
+		14:
+			_create_2d()
 		20:
 			fd_ase_png.popup_centered_ratio(0.68)
 		21:
 			switch_workspace_mode(WorkspaceMode.MULTI_GRID)
+		22:
+			if _is_3d_pet():
+				fd_import_vrma_clip.popup_centered_ratio(0.68)
+			else:
+				_set_feedback("Select or create a 3D pet first (.vrm / .glb) to import .vrma clips", "warn")
+		23:
+			if _is_3d_pet():
+				fd_export_baked_glb.current_file = editing_pet_id + "_baked.glb"
+				fd_export_baked_glb.popup_centered_ratio(0.68)
+			else:
+				_set_feedback("The baked .glb export applies only to 3D pets", "warn")
+		30:
+			switch_workspace_mode(WorkspaceMode.SETTINGS)
 
 func _build_bottom_status_bar(parent: VBoxContainer) -> void:
 	var bar_panel := PanelContainer.new()
@@ -628,22 +1127,34 @@ func _build_bottom_status_bar(parent: VBoxContainer) -> void:
 	feedback_lbl.clip_text = true
 	feedback_lbl.add_theme_font_size_override("font_size", 11)
 	feedback_lbl.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
-	feedback_lbl.text = "Listo."
+	feedback_lbl.text = "Ready."
 	row.add_child(feedback_lbl)
 
-	var hints := Label.new()
-	hints.text = "Espacio: Play · G/R/S/P/H: Herramientas · Ctrl+Z/Y · Ctrl+S"
+	var hints := _keyboard_hints
 	hints.add_theme_font_size_override("font_size", 10)
 	hints.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	row.add_child(hints)
+	_edit_controls.append(hints)
 
 	row.add_child(VSeparator.new())
 
 	_dirty_badge_lbl = Label.new()
-	_dirty_badge_lbl.text = "✔ Sincronizado con Overlay"
+	_dirty_badge_lbl.text = "✔ Synchronized with Overlay"
 	_dirty_badge_lbl.add_theme_font_size_override("font_size", 11)
 	_dirty_badge_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_EMERALD)
 	row.add_child(_dirty_badge_lbl)
+
+	row.add_child(VSeparator.new())
+
+	_mcp_footer_btn = Button.new()
+	_mcp_footer_btn.focus_mode = Control.FOCUS_NONE
+	_mcp_footer_btn.add_theme_font_size_override("font_size", 11)
+	_mcp_footer_btn.tooltip_text = "Open Settings and enable/disable the Studio Local MCP Server (Ctrl+7)"
+	_mcp_footer_btn.pressed.connect(func() -> void:
+		switch_workspace_mode(WorkspaceMode.SETTINGS)
+	)
+	row.add_child(_mcp_footer_btn)
+	_refresh_mcp_footer_badge()
 
 	row.add_child(VSeparator.new())
 
@@ -655,6 +1166,7 @@ func _build_bottom_status_bar(parent: VBoxContainer) -> void:
 
 func _build_simulator_strip(parent: VBoxContainer) -> void:
 	var card := PanelContainer.new()
+	_simulator = card
 	card.add_theme_stylebox_override("panel", StudioTheme.make_box(StudioTheme.BG_CARD, StudioTheme.BORDER_CARD, 7, 1, Vector2(8, 5)))
 	parent.add_child(card)
 
@@ -662,32 +1174,43 @@ func _build_simulator_strip(parent: VBoxContainer) -> void:
 	row.add_theme_constant_override("separation", 5)
 	card.add_child(row)
 
-	var sim_tag := Label.new()
-	sim_tag.text = "Probar:"
-	sim_tag.add_theme_font_size_override("font_size", 11)
-	sim_tag.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
-	row.add_child(sim_tag)
+	live_keys = CheckBox.new()
+	live_keys.text = "Live"
+	# Focus can leave and re-enter the first Studio window between
+	# the native press and release on X11. Commit the toggle on press.
+	live_keys.action_mode = BaseButton.ACTION_MODE_BUTTON_PRESS
+	live_keys.button_pressed = true
+	live_keys.tooltip_text = "Use the desktop key counter on this stage. Playback and simulated WPM take priority."
+	live_keys.toggled.connect(func(on: bool) -> void:
+		if on:
+			_preview_wpm_slider.value = 0
+			_exit_scrub_mode()
+		elif preview_behavior:
+			preview_behavior.keys_held_count = 0)
+	row.add_child(live_keys)
 
-	_add_btn(row, "⌨ Tecla", func() -> void:
+	_add_btn(row, "⌨ Key", func() -> void:
 		_exit_scrub_mode()
 		_sim_counter += 1
 		preview_behavior.on_key_press({"keys_today": _sim_counter})
-	).tooltip_text = "Simular pulsación de tecla global"
-	_add_btn(row, "🖱 Izq", func() -> void:
+		preview_behavior.on_key_release()
+	).tooltip_text = "Simulate global key press"
+	_add_btn(row, "🖱 Left", func() -> void:
 		_exit_scrub_mode()
 		preview_behavior.on_mouse_click("left")
-	).tooltip_text = "Simular clic izquierdo"
-	_add_btn(row, "🖱 Der", func() -> void:
+	).tooltip_text = "Simulate left click"
+	_add_btn(row, "🖱 Right", func() -> void:
 		_exit_scrub_mode()
 		preview_behavior.on_mouse_click("right")
-	).tooltip_text = "Simular clic derecho"
-	_add_btn(row, "🌊 Impulso", func() -> void:
+	).tooltip_text = "Simulate right click"
+	_add_btn(row, "🌊 Pulse", func() -> void:
 		preview_rig.notify_window_drag(Vector2(950.0, -420.0))
-	).tooltip_text = "Excitar resortes 2D como al arrastrar la ventana"
-	_add_btn(row, "⏱ +30s", func() -> void:
-		_exit_scrub_mode()
-		preview_behavior.advance_simulated_idle(30.0)
-	).tooltip_text = "Avanzar 30 segundos de inactividad"
+	).tooltip_text = "Test the 2D springs by dragging the window"
+	idle_preview_menu = MenuButton.new()
+	idle_preview_menu.text = "Pauses ▾"
+	idle_preview_menu.flat = false
+	idle_preview_menu.tooltip_text = "Test this pet's idle times on the canvas"
+	row.add_child(idle_preview_menu)
 
 	sim_wpm_lbl = Label.new()
 	sim_wpm_lbl.text = "0 WPM"
@@ -698,18 +1221,46 @@ func _build_simulator_strip(parent: VBoxContainer) -> void:
 	row.add_child(sim_wpm_lbl)
 
 	var wpm_sl := HSlider.new()
+	_preview_wpm_slider = wpm_sl
 	wpm_sl.min_value = 0.0
 	wpm_sl.max_value = 150.0
 	wpm_sl.step = 5.0
 	wpm_sl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	wpm_sl.tooltip_text = "Simular escritura continua (0 a 150 palabras por minuto)"
+	wpm_sl.tooltip_text = "Simulate continuous typing (0 to 150 words per minute)"
 	wpm_sl.value_changed.connect(func(v: float) -> void:
 		sim_wpm = v
+		live_keys.disabled = v > 0.0 or overlay_app == null
 		if v > 0.0:
 			is_playing_clip_preview = false
 		sim_wpm_lbl.text = "%d WPM" % int(v)
 	)
 	row.add_child(wpm_sl)
+	var pauses := idle_preview_menu.get_popup()
+	pauses.about_to_popup.connect(func() -> void:
+		pauses.clear()
+		pauses.add_item("Reset idle timer", 0)
+		pauses.add_item("Advance 30 s", 1)
+		var cues := preview_behavior.idle_cues()
+		if not cues.is_empty():
+			pauses.add_separator("Go to pause")
+			for cue in cues:
+				pauses.add_item(cue.title)
+				pauses.set_item_metadata(pauses.item_count - 1, cue.seconds)
+	)
+	pauses.id_pressed.connect(func(id: int) -> void:
+		if id == 1:
+			wpm_sl.value = 0
+			_exit_scrub_mode()
+			preview_behavior.advance_simulated_idle(30.0)
+		else:
+			var at := 0.0 if id == 0 else float(pauses.get_item_metadata(pauses.get_item_index(id)))
+			_preview_pause(at)
+	)
+
+func _preview_pause(at: float) -> void:
+	_preview_wpm_slider.value = 0
+	_exit_scrub_mode()
+	preview_behavior.preview_idle_at(at)
 
 func _build_bottom_timeline_pane(parent: VSplitContainer) -> void:
 	timeline_panel = PanelContainer.new()
@@ -730,51 +1281,59 @@ func _build_bottom_timeline_pane(parent: VSplitContainer) -> void:
 	tbar.add_child(cl)
 
 	clip_opt = OptionButton.new()
+	clip_opt.fit_to_longest_item = false
+	clip_opt.clip_text = true
+	clip_opt.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	clip_opt.custom_minimum_size = Vector2(148, 0)
 	clip_opt.item_selected.connect(func(_i: int) -> void:
+		is_playing_clip_preview = false
+		play_clip_btn.text = "▶ Play"
 		active_clip_name = _selected_clip_name()
 		scrub_time = 0.0
 		_refresh_clip_inspector()
-		canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
+		_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
 		dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
 		dope_sheet.set_playhead(0.0)
+		_sample_pose_into_kf_spins()
+		_refresh_motion_panel()
 	)
 	tbar.add_child(clip_opt)
 
 	new_clip_edit = LineEdit.new()
-	new_clip_edit.placeholder_text = "nuevo_clip..."
+	new_clip_edit.placeholder_text = "new_clip..."
 	new_clip_edit.custom_minimum_size = Vector2(115, 0)
 	new_clip_edit.text_submitted.connect(func(_t: String) -> void: _create_new_clip())
 	tbar.add_child(new_clip_edit)
 
-	_add_btn(tbar, "+ Crear", _create_new_clip).tooltip_text = "Crear nuevo clip de animación"
+	var create_clip_btn := _add_btn(tbar, "+ Create", _create_new_clip)
+	create_clip_btn.tooltip_text = "Create a new animation clip"
 	var del_clip_btn := _add_btn(tbar, "🗑", _delete_current_clip)
-	del_clip_btn.tooltip_text = "Eliminar clip actual (excepto idle)"
+	del_clip_btn.tooltip_text = "Delete current clip (except idle)"
 	StudioTheme.style_button(del_clip_btn, "danger")
 
 	tbar.add_child(VSeparator.new())
 
 	_add_btn(tbar, "⏮", func() -> void:
 		is_playing_clip_preview = false
-		play_clip_btn.text = "▶ Reproducir"
+		play_clip_btn.text = "▶ Play"
 		scrub_time = 0.0
 		dope_sheet.set_playhead(0.0)
 		time_readout_lbl.text = "0.00 / %.2fs" % dope_sheet._get_duration()
-		canvas_view.set_scrub_pose(active_clip_name, 0.0, true)
+		_set_active_stage_scrub_pose(active_clip_name, 0.0, true)
 		_sample_pose_into_kf_spins()
-	).tooltip_text = "Ir al inicio del clip (0.00s)"
+	).tooltip_text = "Go to start of clip (0.00s)"
 
-	_add_btn(tbar, "◀◆", func() -> void: _step_to_adjacent_keyframe(-1)).tooltip_text = "Keyframe anterior (Flecha ←)"
-	play_clip_btn = _add_btn(tbar, "▶ Reproducir", _toggle_clip_playback)
+	_add_btn(tbar, "◀◆", func() -> void: _step_to_adjacent_keyframe(-1)).tooltip_text = "Previous keyframe (Left arrow)"
+	play_clip_btn = _add_btn(tbar, "▶ Play", _toggle_clip_playback)
 	StudioTheme.style_button(play_clip_btn, "primary")
-	play_clip_btn.tooltip_text = "Reproducir o pausar clip activo (Espacio)"
-	_add_btn(tbar, "◆▶", func() -> void: _step_to_adjacent_keyframe(1)).tooltip_text = "Siguiente keyframe (Flecha →)"
+	play_clip_btn.tooltip_text = "Play or pause active clip (Space)"
+	_add_btn(tbar, "◆▶", func() -> void: _step_to_adjacent_keyframe(1)).tooltip_text = "Next keyframe (Right arrow)"
 
-	_add_btn(tbar, "🤖 Reactivo", func() -> void:
+	_add_btn(tbar, "🤖 Reactive", func() -> void:
 		_exit_scrub_mode()
 		preview_behavior.reload_rules_from_rig()
-		_set_feedback("Modo reactivo activado en el lienzo: usa la barra 'Probar' o haz doble clic en las zonas Hitbox.", "info")
-	).tooltip_text = "Salir de edición de pose y probar las reglas reactivas en vivo"
+		_set_feedback("Reactive mode enabled on canvas: use the 'Test' bar or double-click in Hitbox areas", "info")
+	).tooltip_text = "Exit pose editing and test reactive rules in real time"
 
 	var tpill := PanelContainer.new()
 	tpill.add_theme_stylebox_override("panel", StudioTheme.make_box(StudioTheme.BG_INPUT, StudioTheme.BORDER_SUBTLE, 5, 1, Vector2(8, 3)))
@@ -789,43 +1348,80 @@ func _build_bottom_timeline_pane(parent: VSplitContainer) -> void:
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tbar.add_child(spacer)
 
-	var rec_btn := _add_btn(tbar, "● Grabar Keyframe", _record_keyframe_for_selected_part)
+	var rec_btn := _add_btn(tbar, "● Record Keyframe", _record_keyframe_for_selected_part)
 	StudioTheme.style_button(rec_btn, "record")
-	rec_btn.tooltip_text = "Insertar o actualizar keyframe ◆ en el tiempo actual para la pieza seleccionada"
+	rec_btn.tooltip_text = "Insert or update a keyframe ◆ for the selected part at the playhead"
 
 	# Compact Presets Menu eliminates horizontal overflow on 1120px-1380px screens!
 	var presets_menu := MenuButton.new()
-	presets_menu.text = "✨ Movimiento Rápido ▾"
+	presets_menu.text = "✨ Quick Motions ▾"
 	presets_menu.flat = false
 	var ppop := presets_menu.get_popup()
 	ppop.theme = StudioTheme.get_theme()
-	ppop.add_item("✨ Respiración suave (Loop 2.0s)", 0)
-	ppop.add_item("⚡ Golpe elástico de tecla (0.14s)", 1)
-	ppop.add_item("🎉 Salto de celebración (0.55s)", 2)
+	ppop.about_to_popup.connect(func() -> void:
+		ppop.clear()
+		if _is_3d_pet() and canvas_3d_view.preview_rig.humanoid_space != null:
+			ppop.add_separator("New editable composition")
+			var recipes := MotionSession.Recipes.RECIPES
+			for i in recipes.size():
+				var id: String = recipes.keys()[i]
+				ppop.add_item(recipes[id][0], 10 + i)
+				ppop.set_item_disabled(ppop.item_count - 1, not MotionSession.Recipes.available(canvas_3d_view.preview_rig, id))
+			ppop.add_separator("Apply to selected bone")
+		ppop.add_item("Soft breathing (2 s)", 0)
+		ppop.add_item("Key press (0.16 s)" if _is_3d_pet() else "Key press (0.14 s)", 1)
+		ppop.add_item("Celebration jump (0.55 s)", 2)
+	)
 	ppop.id_pressed.connect(func(pid: int) -> void:
+		if pid >= 10 and pid < 10 + MotionSession.Recipes.RECIPES.size():
+			motion_session.command("compose", {"recipe":MotionSession.Recipes.RECIPES.keys()[pid - 10]})
+			return
 		var kinds := ["breathe", "tap", "jump"]
 		if pid >= 0 and pid < kinds.size():
 			push_undo_snapshot()
 			_apply_one_click_preset(kinds[pid])
 	)
 	tbar.add_child(presets_menu)
+	_edit_controls.append_array([new_clip_edit, create_clip_btn, del_clip_btn, rec_btn, presets_menu])
 
 	dope_sheet = StudioDopeSheet.new()
+	dope_sheet.motion_rig = canvas_3d_view.preview_rig
+	dope_sheet.selection_moved.connect(motion_session.change_keys)
+	dope_sheet.expression_selected.connect(func(expr_name: String) -> void:
+		inspector_subtabs.current_tab = 2
+		vrm_3d_panel.expression_filter.text = expr_name
+		vrm_3d_panel.expression_filter.text_changed.emit(expr_name)
+		vrm_3d_panel.show_expression_controls.call_deferred()
+	)
+	motion_transport.bind(dope_sheet)
+	motion_transport.curve.edit_requested.connect(motion_session.edit_curve)
+	motion_transport.visible = false
+	motion_transport.command_requested.connect(motion_session.key_command)
+	motion_transport.speed_changed.connect(func(multiplier: float) -> void:
+		canvas_3d_view.preview_rig.source_anim_player.speed_scale = multiplier
+	)
+	vbox.add_child(motion_transport)
 	dope_sheet.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	dope_sheet.playhead_scrubbed.connect(func(t: float) -> void:
 		is_playing_clip_preview = false
-		play_clip_btn.text = "▶ Reproducir"
+		play_clip_btn.text = "▶ Play"
 		scrub_time = t
 		time_readout_lbl.text = "%.2f / %.2fs" % [t, dope_sheet._get_duration()]
-		canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
+		_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
 		_sample_pose_into_kf_spins()
 	)
 	dope_sheet.row_selected.connect(func(idx: int) -> void:
 		selected_node_idx = idx
-		canvas_view.selected_idx = idx
-		_refresh_parts_selection_only()
-		_refresh_part_inspector()
-		_load_node_pose_into_kf_spins()
+		if _is_3d_pet():
+			canvas_3d_view.selected_bone_idx = idx
+			_refresh_parts_selection_only()
+			if vrm_3d_panel != null:
+				vrm_3d_panel.set_selected_bone_index(idx)
+		else:
+			canvas_view.selected_idx = idx
+			_refresh_parts_selection_only()
+			_refresh_part_inspector()
+			_load_node_pose_into_kf_spins()
 	)
 	dope_sheet.keyframe_moved.connect(_move_keyframe_timestamp)
 	dope_sheet.keyframe_deleted.connect(_delete_keyframe_at_timestamp)
@@ -836,67 +1432,179 @@ func _build_bottom_timeline_pane(parent: VSplitContainer) -> void:
 # ---------------------------------------------------------------------------
 func _build_workspace_0_rig_and_anim(tabs: TabContainer) -> void:
 	var split := HSplitContainer.new()
+	_rig_split = split
 	split.name = "RigAnim"
 	split.split_offset = 225
 	tabs.add_child(split)
 
 	# Left Outliner Card: Pet Identity + Scene Parts Hierarchy (always visible while animating!)
-	var outliner := StudioTheme.make_card(split, "Jerarquía del Personaje", StudioTheme.ACCENT_CYAN, true)
+	var outliner := StudioTheme.make_card(split, "Character hierarchy", StudioTheme.ACCENT_CYAN, true)
 	outliner.get_parent().custom_minimum_size = Vector2(210, 0)
 
 	pet_name_edit = LineEdit.new()
-	pet_name_edit.placeholder_text = "Nombre del personaje"
-	pet_name_edit.tooltip_text = "Nombre visible del personaje"
+	pet_name_edit.placeholder_text = "Character name"
+	pet_name_edit.tooltip_text = "Character display name"
 	pet_name_edit.text_changed.connect(func(txt: String) -> void:
+		if _read_only:
+			return
+		push_undo_snapshot()
 		working_manifest["name"] = txt
+		_sync_json_editor_from_manifest()
 		_mark_dirty(true)
 	)
 	outliner.add_child(pet_name_edit)
 
 	pet_desc_edit = LineEdit.new()
-	pet_desc_edit.placeholder_text = "Descripción o autor..."
+	pet_desc_edit.placeholder_text = "Description or author..."
 	pet_desc_edit.text_changed.connect(func(txt: String) -> void:
+		if _read_only:
+			return
+		push_undo_snapshot()
 		working_manifest["description"] = txt
+		_sync_json_editor_from_manifest()
 		_mark_dirty(true)
 	)
 	outliner.add_child(pet_desc_edit)
 
+	_build_bone_search(outliner)
 	parts_list = ItemList.new()
 	parts_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	parts_list.item_selected.connect(func(idx: int) -> void:
 		selected_node_idx = idx
-		canvas_view.selected_idx = idx
-		_refresh_part_inspector()
-		_load_node_pose_into_kf_spins()
+		if _is_3d_pet():
+			canvas_3d_view.selected_bone_idx = idx
+			dope_sheet.reveal_bone(idx)
+			if vrm_3d_panel != null:
+				vrm_3d_panel.set_selected_bone_index(idx)
+		else:
+			canvas_view.selected_idx = idx
+			_refresh_part_inspector()
+			_load_node_pose_into_kf_spins()
 		dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
+	)
+	parts_list.item_activated.connect(func(_idx: int) -> void:
+		if not _is_3d_pet() or _read_only:
+			return
+		if canvas_3d_view.preview_rig.skeleton == null:
+			canvas_3d_view.frame_selected()
+		else:
+			inspector_subtabs.current_tab = 2
+			vrm_3d_panel.show_bone_controls.call_deferred()
 	)
 	outliner.add_child(parts_list)
 
 	var part_btns := HBoxContainer.new()
 	part_btns.add_theme_constant_override("separation", 5)
 	outliner.add_child(part_btns)
+	_2d_outliner_btns = part_btns
 
 	var add_spr_btn := _add_btn(part_btns, "+ Sprite", func() -> void: fd_import_img.popup_centered_ratio(0.68))
 	add_spr_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	add_spr_btn.tooltip_text = "Importar imagen PNG o WebP como nueva pieza del rig"
+	add_spr_btn.tooltip_text = "Import PNG or WebP image as new rig piece"
 
 	var add_fx_btn := _add_btn(part_btns, "+ Aura FX", _add_particles_part)
-	add_fx_btn.tooltip_text = "Añadir emisor de partículas reactivo a la velocidad de escritura (KPM)"
+	add_fx_btn.tooltip_text = "Add a particle emitter that responds to typing speed (KPM)"
 
 	var del_part_btn := _add_btn(part_btns, "🗑", _delete_selected_part)
-	del_part_btn.tooltip_text = "Eliminar pieza seleccionada"
+	del_part_btn.tooltip_text = "Delete selected piece"
 	StudioTheme.style_button(del_part_btn, "danger")
+
+	outliner.add_child(_3d_views)
+	_add_btn(_3d_views, "Front", canvas_3d_view.frame_model.bind(CameraView.FRONT))
+	_add_btn(_3d_views, "¾", canvas_3d_view.frame_model.bind(CameraView.ANGLED)).tooltip_text = "Three-quarter view"
+	_add_btn(_3d_views, "Profile", canvas_3d_view.frame_model.bind(CameraView.SIDE))
+	_torso_view = _add_btn(_3d_views, "Bust", canvas_3d_view.frame_model.bind(CameraView.TORSO))
+	_torso_view.tooltip_text = "Zoom in on head, arms, and hands in editor"
+	_face_view = _add_btn(_3d_views, "Face", func() -> void:
+		canvas_3d_view.frame_model(CameraView.FACE)
+		vrm_3d_panel.expression_filter.clear()
+		vrm_3d_panel.expression_filter.text_changed.emit("")
+		inspector_subtabs.current_tab = 2
+		vrm_3d_panel.show_expression_controls.call_deferred()
+	)
+	_joint_view = _add_btn(_3d_views, "Focus", canvas_3d_view.frame_selected)
+	_joint_view.tooltip_text = "Focus on the selected bone or moving part (F)"
+	_large_stage = Button.new()
+	_large_stage.toggle_mode = true
+	_large_stage.text = "Zoom out"
+	_large_stage.tooltip_text = "Show/hide simulator and monitor (V)"
+	_large_stage.toggled.connect(func(_on): _sync_3d_ui_visibility())
+	_3d_views.add_child(_large_stage)
+	_3d_outliner_btns = HBoxContainer.new()
+	_3d_outliner_btns.visible = false
+	_3d_outliner_btns.add_theme_constant_override("separation", 5)
+	outliner.add_child(_3d_outliner_btns)
+	_add_3d_clip_btn = _add_btn(_3d_outliner_btns, "+ Clip .vrma", func() -> void: fd_import_vrma_clip.popup_centered_ratio(0.68))
+	_add_3d_clip_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_add_3d_clip_btn.tooltip_text = "Import humanoid animation .vrma or .glb"
+	var b_exp_glb := _add_btn(_3d_outliner_btns, "📤 .glb", func() -> void:
+		fd_export_baked_glb.current_file = editing_pet_id + "_baked.glb"
+		fd_export_baked_glb.popup_centered_ratio(0.68)
+	)
+	StudioTheme.style_button(b_exp_glb, "primary")
 
 	# Right Sub-Tabbed Property Inspector (Clean tab titles via set_tab_title — zero underscores!)
 	inspector_subtabs = TabContainer.new()
 	inspector_subtabs.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	inspector_subtabs.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	split.add_child(inspector_subtabs)
+	var details := MarginContainer.new()
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	split.add_child(details)
+	details.add_child(inspector_subtabs)
+	_edit_controls.append_array([inspector_subtabs, pet_desc_edit])
+	_build_builtin_preview(details)
 
 	_build_subtab_part_properties(inspector_subtabs)
 	_build_subtab_clip_and_pose(inspector_subtabs)
-	inspector_subtabs.set_tab_title(0, "🧩 Pieza y Física")
-	inspector_subtabs.set_tab_title(1, "🎬 Clip, Pose e Impulso")
+	_build_subtab_3d_vrm_and_pose(inspector_subtabs)
+	inspector_subtabs.add_child(motion_panel)
+	inspector_subtabs.set_tab_title(3,"Animations")
+	inspector_subtabs.set_tab_hidden(3,true)
+	motion_panel.select_motion.connect(_select_motion)
+	motion_panel.edit_motion.connect(motion_session.command)
+	motion_panel.export_requested.connect(func() -> void:
+		fd_export_vrma.current_file = active_clip_name + ".vrma"
+		fd_export_vrma.popup_centered_ratio(0.68)
+	)
+	motion_panel.export_library_requested.connect(func() -> void:
+		fd_export_motions.current_file = editing_pet_id + "_vrma.zip"
+		fd_export_motions.popup_centered_ratio(0.68)
+	)
+	inspector_subtabs.set_tab_title(0, "🧩 Piece and Physics")
+	inspector_subtabs.set_tab_title(1, "🎬 Clip, Pose, and Impulse")
+	inspector_subtabs.set_tab_title(2, "🧊 3D Model, IK, and Expressions")
+	inspector_subtabs.set_tab_hidden(2, true)
+
+func _build_builtin_preview(parent: Control) -> void:
+	var card := StudioTheme.make_card(parent, "Built-in · Read-only", StudioTheme.ACCENT_CYAN)
+	_builtin_panel = card.get_parent()
+	_builtin_panel.custom_minimum_size.x = 420
+	_builtin_description.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	card.add_child(_builtin_description)
+	var actions := HFlowContainer.new()
+	card.add_child(actions)
+	_add_btn(actions, "Activate on desktop", func() -> void: _activate_pet(editing_pet_id))
+	_add_btn(actions, "Export .petpack…", func() -> void: _choose_export_path(editing_pet_id))
+	card.add_child(HSeparator.new())
+	var label := Label.new()
+	label.text = "Reactions · Double-click to test"
+	label.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
+	card.add_child(label)
+	_builtin_rules.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_builtin_rules.item_activated.connect(func(idx: int) -> void:
+		var info: Dictionary = _builtin_rules.get_item_metadata(idx)
+		if info.at > 0:
+			_preview_pause(info.at)
+			return
+		var clips: Array = info.clips
+		if clips.is_empty() or not working_manifest.clips.has(clips[0]):
+			return
+		active_clip_name = clips[0]
+		_refresh_clips_dropdown()
+		clip_opt.item_selected.emit(clip_opt.selected)
+		_toggle_clip_playback()
+	)
+	card.add_child(_builtin_rules)
 
 func _build_subtab_part_properties(subtabs: TabContainer) -> void:
 	var scroll := ScrollContainer.new()
@@ -910,7 +1618,7 @@ func _build_subtab_part_properties(subtabs: TabContainer) -> void:
 	scroll.add_child(form)
 
 	# Card 1: Spatial Transform & Hierarchy
-	var c_xform := StudioTheme.make_card(form, "Transformación Base y Jerarquía", StudioTheme.ACCENT_CYAN, true)
+	var c_xform := StudioTheme.make_card(form, "Base Transformation and Hierarchy", StudioTheme.ACCENT_CYAN, true)
 	part_id_lbl = Label.new()
 	part_id_lbl.add_theme_font_size_override("font_size", 12)
 	part_id_lbl.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
@@ -925,58 +1633,77 @@ func _build_subtab_part_properties(subtabs: TabContainer) -> void:
 
 	parent_opt = OptionButton.new()
 	parent_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	parent_opt.item_selected.connect(func(_i: int) -> void: _on_part_field_edited())
-	_add_labeled(grid, "Padre:", parent_opt)
-	z_spin = _make_spin(-100, 100, 1, _on_part_field_edited)
-	_add_labeled(grid, "Orden Z:", z_spin)
+	parent_opt.item_selected.connect(func(i: int) -> void: _edit_part_value(parent_opt.get_item_metadata(i), "parent_id"))
+	_add_labeled(grid, "Parent:", parent_opt)
+	z_spin = _part_spin(-200, 200, 1, "z_index")
+	_add_labeled(grid, "Z Order:", z_spin)
 
-	pos_x_spin = _make_spin(-400, 400, 0.5, _on_part_field_edited)
+	pos_x_spin = _part_spin(-1024, 1024, 0.5, "position.x")
 	_add_labeled(grid, "Pos X:", pos_x_spin)
-	pos_y_spin = _make_spin(-400, 400, 0.5, _on_part_field_edited)
+	pos_y_spin = _part_spin(-1024, 1024, 0.5, "position.y")
 	_add_labeled(grid, "Pos Y:", pos_y_spin)
 
-	piv_x_spin = _make_spin(-250, 250, 0.5, _on_part_field_edited)
-	_add_labeled(grid, "Pivote X:", piv_x_spin)
-	piv_y_spin = _make_spin(-250, 250, 0.5, _on_part_field_edited)
-	_add_labeled(grid, "Pivote Y:", piv_y_spin)
+	piv_x_spin = _part_spin(-1024, 1024, 0.5, "pivot.x")
+	_add_labeled(grid, "Pivot X:", piv_x_spin)
+	piv_y_spin = _part_spin(-1024, 1024, 0.5, "pivot.y")
+	_add_labeled(grid, "Y Pivot:", piv_y_spin)
 
-	rot_spin = _make_spin(-360, 360, 0.5, _on_part_field_edited)
+	rot_spin = _part_spin(-36000, 36000, 0.5, "rotation_deg")
 	_add_labeled(grid, "Rot °:", rot_spin)
-	glow_spin = _make_spin(0.0, 2.0, 0.05, _on_part_field_edited)
-	_add_labeled(grid, "Brillo KPM:", glow_spin)
+	glow_spin = _part_spin(0, 3, 0.01, "kpm_fx.glow_boost")
+	_add_labeled(grid, "Brightness KPM:", glow_spin)
 
-	scl_x_spin = _make_spin(0.1, 4.0, 0.02, _on_part_field_edited)
-	_add_labeled(grid, "Escala X:", scl_x_spin)
-	scl_y_spin = _make_spin(0.1, 4.0, 0.02, _on_part_field_edited)
-	_add_labeled(grid, "Escala Y:", scl_y_spin)
+	scl_x_spin = _part_spin(0.01, 8, 0.01, "scale.x")
+	_add_labeled(grid, "Scale X:", scl_x_spin)
+	scl_y_spin = _part_spin(0.01, 8, 0.01, "scale.y")
+	_add_labeled(grid, "Scale Y:", scl_y_spin)
 
-	# Card 2: Visual Variants & Spritesheet Strip
-	var c_var := StudioTheme.make_card(form, "Variantes Visuales y Tira de Frames", StudioTheme.ACCENT_AMBER, true)
+	var emitter := StudioTheme.make_card(form, "Typing particles", StudioTheme.ACCENT_EMERALD, true)
+	_emitter_card = emitter.get_parent()
+	_emitter_card.hide()
+	var controls := GridContainer.new()
+	controls.columns = 4
+	controls.add_theme_constant_override("h_separation", 8)
+	controls.add_theme_constant_override("v_separation", 6)
+	emitter.add_child(controls)
+	_particle_count = _part_spin(1, 180, 1, "kpm_fx.particle_rate_max")
+	_particle_radius = _part_spin(0, 240, 1, "kpm_fx.particle_radius")
+	_particle_lifetime = _part_spin(.1, 5, .05, "kpm_fx.particle_lifetime")
+	_particle_color.custom_minimum_size = Vector2(75, 24)
+	_particle_color.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_particle_color.popup_closed.connect(_commit_particle_color)
+	_add_labeled(controls, "Count", _particle_count)
+	_add_labeled(controls, "Tint", _particle_color)
+	_add_labeled(controls, "Radius (px)", _particle_radius)
+	_add_labeled(controls, "Life (s)", _particle_lifetime)
+
+	var c_var := StudioTheme.make_card(form, "Visual Variants and Frame Strip", StudioTheme.ACCENT_AMBER, true)
+	_sprite_card = c_var.get_parent()
 
 	var vrow1 := HBoxContainer.new()
 	vrow1.add_theme_constant_override("separation", 6)
 	c_var.add_child(vrow1)
-	_add_labeled(vrow1, "Activa:", null)
+	_add_labeled(vrow1, "Active:", null)
 	variant_opt = OptionButton.new()
 	variant_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	variant_opt.item_selected.connect(func(_i: int) -> void: _on_variant_selected())
 	vrow1.add_child(variant_opt)
 
-	var edit_px_btn := _add_btn(vrow1, "🎨 Editar Píxeles", func() -> void:
+	var edit_px_btn := _add_btn(vrow1, "🎨 Edit Pixels", func() -> void:
 		switch_workspace_mode(WorkspaceMode.PIXEL_EDITOR)
 	)
-	edit_px_btn.tooltip_text = "Abrir esta variante en el Editor Píxel a pantalla completa"
+	edit_px_btn.tooltip_text = "Open this variant in the Pixel Editor full screen"
 
 	var vrow2 := HBoxContainer.new()
 	vrow2.add_theme_constant_override("separation", 6)
 	c_var.add_child(vrow2)
 
 	var vname_in := LineEdit.new()
-	vname_in.placeholder_text = "Nombre nueva variante (ej: feliz)"
+	vname_in.placeholder_text = "New variant name (e.g. happy)"
 	vname_in.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vrow2.add_child(vname_in)
 
-	_add_btn(vrow2, "+ Añadir PNG", func() -> void:
+	_add_btn(vrow2, "+ Add PNG", func() -> void:
 		_pending_variant_name = PetSchema.sanitize_slug(vname_in.text if not vname_in.text.strip_edges().is_empty() else "var_%d" % (Time.get_ticks_msec() % 1000))
 		fd_import_variant_img.popup_centered_ratio(0.68)
 	)
@@ -986,15 +1713,38 @@ func _build_subtab_part_properties(subtabs: TabContainer) -> void:
 	sgrid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sgrid.add_theme_constant_override("h_separation", 6)
 	c_var.add_child(sgrid)
-	hframes_spin = _make_spin(1, 64, 1, _on_part_field_edited)
+	hframes_spin = _part_spin(1, 256, 1, "variant.hframes")
 	_add_labeled(sgrid, "Cols:", hframes_spin)
-	vframes_spin = _make_spin(1, 64, 1, _on_part_field_edited)
-	_add_labeled(sgrid, "Filas:", vframes_spin)
-	vfps_spin = _make_spin(1, 120, 1, _on_part_field_edited)
+	vframes_spin = _part_spin(1, 256, 1, "variant.vframes")
+	_add_labeled(sgrid, "Rows:", vframes_spin)
+	vfps_spin = _part_spin(0.2, 120, 0.01, "variant.fps")
 	_add_labeled(sgrid, "FPS:", vfps_spin)
+	c_var.add_child(_sequence)
+	_sequence.apply_requested.connect(_apply_sequence)
+	_sequence.invalid.connect(func(msg: String) -> void: _set_feedback(msg,"error"))
+	var options := HFlowContainer.new()
+	c_var.add_child(options)
+	_include_in_hull.text = "Include in silhouette"
+	_include_in_hull.toggled.connect(_edit_part_value.bind("interactive"))
+	options.add_child(_include_in_hull)
+	_is_accessory.text = "Accessory"
+	_is_accessory.tooltip_text = "The desktop menu may hide this piece and its children"
+	_is_accessory.toggled.connect(_edit_part_value.bind("accessory"))
+	options.add_child(_is_accessory)
+	_smooth_sprite.text = "Smooth"
+	_smooth_sprite.toggled.connect(func(on: bool) -> void: _edit_part_value("linear" if on else "nearest","filter"))
+	options.add_child(_smooth_sprite)
+	_sprite_density = _part_spin(1,4,.05,"pixels_per_unit")
+	_sprite_density.prefix = "Density"
+	_sprite_density.suffix = "×"
+	_sprite_density.tooltip_text = "Pixels per texture unit. Does not change the position of child pieces or areas."
+	options.add_child(_sprite_density)
 
 	# Card 3: Procedural 2D Spring Physics
-	var c_phys := StudioTheme.make_card(form, "Física Procedural (Resorte 2D y Flotación)", StudioTheme.ACCENT_EMERALD, true)
+	var c_phys := StudioTheme.make_card(form, "Procedural Physics (2D Spring and Float)", StudioTheme.ACCENT_EMERALD, true)
+	_spring_enabled.text = "Enable spring"
+	_spring_enabled.toggled.connect(_edit_part_value.bind("spring.enabled"))
+	c_phys.add_child(_spring_enabled)
 	var pgrid := GridContainer.new()
 	pgrid.columns = 4
 	pgrid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1002,16 +1752,16 @@ func _build_subtab_part_properties(subtabs: TabContainer) -> void:
 	pgrid.add_theme_constant_override("v_separation", 6)
 	c_phys.add_child(pgrid)
 
-	stiff_spin = _make_spin(20, 800, 10, _on_part_field_edited)
-	_add_labeled(pgrid, "Rigidez k:", stiff_spin)
-	damp_spin = _make_spin(2, 60, 0.5, _on_part_field_edited)
-	_add_labeled(pgrid, "Amortig. c:", damp_spin)
-	inertia_spin = _make_spin(0.0, 2.0, 0.05, _on_part_field_edited)
-	_add_labeled(pgrid, "Inercia:", inertia_spin)
-	float_amp_spin = _make_spin(0.0, 40.0, 0.5, _on_part_field_edited)
-	_add_labeled(pgrid, "Flotar px:", float_amp_spin)
-	float_freq_spin = _make_spin(0.1, 5.0, 0.05, _on_part_field_edited)
-	_add_labeled(pgrid, "Flotar Hz:", float_freq_spin)
+	stiff_spin = _part_spin(10, 1200, 1, "spring.stiffness")
+	_add_labeled(pgrid, "Stiffness k:", stiff_spin)
+	damp_spin = _part_spin(1, 100, 0.1, "spring.damping")
+	_add_labeled(pgrid, "Damping c:", damp_spin)
+	inertia_spin = _part_spin(0, 3, 0.001, "spring.drag_inertia")
+	_add_labeled(pgrid, "Inertia:", inertia_spin)
+	float_amp_spin = _part_spin(0, 80, 0.1, "spring.float_amp")
+	_add_labeled(pgrid, "Float px:", float_amp_spin)
+	float_freq_spin = _part_spin(0.02, 12, 0.01, "spring.float_freq")
+	_add_labeled(pgrid, "Float Hz:", float_freq_spin)
 
 func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 	var scroll := ScrollContainer.new()
@@ -1025,21 +1775,21 @@ func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 	scroll.add_child(box)
 
 	# Card 1: Clip Properties, Tags & Declarative Chaining (next_clip)
-	var c_meta := StudioTheme.make_card(box, "Ajustes, Etiquetas y Encadenamiento del Clip", StudioTheme.ACCENT_CYAN, true)
+	var c_meta := StudioTheme.make_card(box, "Clip settings, tags, and transitions", StudioTheme.ACCENT_CYAN, true)
 
 	var mrow := HBoxContainer.new()
 	mrow.add_theme_constant_override("separation", 8)
 	c_meta.add_child(mrow)
 
-	clip_dur_spin = _make_spin(0.05, 30.0, 0.05, _on_clip_meta_edited)
-	_add_labeled(mrow, "Duración (s):", clip_dur_spin)
+	clip_dur_spin = _make_spin(0.03, 120.0, 0.001, _on_clip_meta_edited)
+	_add_labeled(mrow, "Duration (s):", clip_dur_spin)
 
 	clip_interp_opt = OptionButton.new()
 	clip_interp_opt.add_item("cubic")
 	clip_interp_opt.add_item("linear")
 	clip_interp_opt.add_item("nearest")
 	clip_interp_opt.item_selected.connect(func(_i: int) -> void: _on_clip_meta_edited())
-	_add_labeled(mrow, "Curva:", clip_interp_opt)
+	_add_labeled(mrow, "Curve:", clip_interp_opt)
 
 	clip_loop_chk = CheckBox.new()
 	clip_loop_chk.text = "Loop"
@@ -1053,19 +1803,20 @@ func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 	clip_tags_edit.placeholder_text = "idle, typing, combo..."
 	clip_tags_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	clip_tags_edit.text_changed.connect(func(_t: String) -> void: _on_clip_meta_edited())
-	_add_labeled(crow_tags, "Etiquetas:", clip_tags_edit)
+	_add_labeled(crow_tags, "Tags:", clip_tags_edit)
 
 	var crow_chain := HBoxContainer.new()
 	crow_chain.add_theme_constant_override("separation", 6)
 	c_meta.add_child(crow_chain)
 	clip_next_opt = OptionButton.new()
 	clip_next_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	clip_next_opt.tooltip_text = "Si el clip no está en Loop, al terminar reproducirá automáticamente esta animación"
+	clip_next_opt.tooltip_text = "If the clip is not looping, it will automatically replay this animation when finished"
 	clip_next_opt.item_selected.connect(func(_i: int) -> void: _on_clip_meta_edited())
-	_add_labeled(crow_chain, "Al terminar encadenar (→):", clip_next_opt)
+	_add_labeled(crow_chain, "Link on finish (→):", clip_next_opt)
 
 	# Card 2: Exact Pose at Current Playhead t
-	var c_pose := StudioTheme.make_card(box, "Pose de la Pieza Seleccionada en Tiempo t", StudioTheme.ACCENT_AMBER, true)
+	var c_pose := StudioTheme.make_card(box, "Selected Piece Pose at Time t", StudioTheme.ACCENT_AMBER, true)
+	_2d_pose_card_panel = c_pose.get_parent()
 
 	var kgrid := GridContainer.new()
 	kgrid.columns = 4
@@ -1082,28 +1833,29 @@ func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 	_add_labeled(kgrid, "Rot °:", kf_rot)
 	kf_var_edit = LineEdit.new()
 	kf_var_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	kf_var_edit.placeholder_text = "variante"
+	kf_var_edit.placeholder_text = "variant"
 	_add_labeled(kgrid, "Sprite:", kf_var_edit)
 	kf_scl_x = _make_spin(0.1, 4.0, 0.02, Callable())
-	_add_labeled(kgrid, "Escala X:", kf_scl_x)
+	_add_labeled(kgrid, "Scale X:", kf_scl_x)
 	kf_scl_y = _make_spin(0.1, 4.0, 0.02, Callable())
-	_add_labeled(kgrid, "Escala Y:", kf_scl_y)
+	_add_labeled(kgrid, "Scale Y:", kf_scl_y)
 
 	var pose_btns := HFlowContainer.new()
 	pose_btns.add_theme_constant_override("h_separation", 6)
 	pose_btns.add_theme_constant_override("v_separation", 5)
 	c_pose.add_child(pose_btns)
 
-	var b_rec := _add_btn(pose_btns, "● Grabar Pose en t", _record_keyframe_for_selected_part)
+	var b_rec := _add_btn(pose_btns, "● Record Pose at t", _record_keyframe_for_selected_part)
 	StudioTheme.style_button(b_rec, "record")
-	_add_btn(pose_btns, "⎘ Copiar", _copy_selected_pose)
-	_add_btn(pose_btns, "📋 Pegar", _paste_pose_at_scrub)
-	_add_btn(pose_btns, "⇄ Espejar X", _mirror_pose_x_at_scrub)
-	var b_clr := _add_btn(pose_btns, "🗑 Limpiar Pista", _clear_selected_part_tracks)
+	_add_btn(pose_btns, "⎘ Copy", _copy_selected_pose)
+	_add_btn(pose_btns, "📋 Paste", _paste_pose_at_scrub)
+	_add_btn(pose_btns, "⇄ Mirror X", _mirror_pose_x_at_scrub)
+	var b_clr := _add_btn(pose_btns, "🗑 Clear Track", _clear_selected_part_tracks)
 	StudioTheme.style_button(b_clr, "danger")
 
 	# Card 3: Instantaneous Spring Impulse
-	var c_imp := StudioTheme.make_card(box, "Impulso Físico Aditivo al Disparar Clip", StudioTheme.ACCENT_EMERALD, true)
+	var c_imp := StudioTheme.make_card(box, "Additive Physical Impulse on Clip Trigger", StudioTheme.ACCENT_EMERALD, true)
+	_2d_imp_card_panel = c_imp.get_parent()
 	var igrid := GridContainer.new()
 	igrid.columns = 4
 	igrid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1112,9 +1864,9 @@ func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 	c_imp.add_child(igrid)
 
 	imp_pos_y = _make_spin(-40, 40, 0.5, Callable())
-	_add_labeled(igrid, "Empuje Y:", imp_pos_y)
+	_add_labeled(igrid, "Push Y:", imp_pos_y)
 	imp_rot = _make_spin(-60, 60, 1.0, Callable())
-	_add_labeled(igrid, "Giro °:", imp_rot)
+	_add_labeled(igrid, "Rotate °:", imp_rot)
 	imp_scl_x = _make_spin(-0.5, 0.5, 0.02, Callable())
 	_add_labeled(igrid, "Squash X:", imp_scl_x)
 	imp_scl_y = _make_spin(-0.5, 0.5, 0.02, Callable())
@@ -1123,17 +1875,83 @@ func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 	var ibtns := HBoxContainer.new()
 	ibtns.add_theme_constant_override("separation", 6)
 	c_imp.add_child(ibtns)
-	var b_imp := _add_btn(ibtns, "⚡ Aplicar Impulso a Pieza", _set_clip_impulse_for_selected_part)
+	var b_imp := _add_btn(ibtns, "⚡ Apply Impulse to Piece", _set_clip_impulse_for_selected_part)
 	StudioTheme.style_button(b_imp, "primary")
-	var b_rm_imp := _add_btn(ibtns, "🗑 Quitar Impulsos", func() -> void:
+	var b_rm_imp := _add_btn(ibtns, "🗑 Remove Triggers", func() -> void:
 		var clips: Dictionary = working_manifest.get("clips", {})
 		if clips.has(active_clip_name):
 			push_undo_snapshot()
 			clips[active_clip_name]["impulses"] = []
 			_rebuild_rig_preserving_state()
-			_set_feedback("Impulsos físicos eliminados del clip '%s'." % active_clip_name, "info")
+			_set_feedback("Physical triggers removed from clip '%s'." % active_clip_name, "info")
 	)
 	StudioTheme.style_button(b_rm_imp, "danger")
+
+func _build_subtab_3d_vrm_and_pose(subtabs: TabContainer) -> void:
+	vrm_3d_panel = StudioVrmExpressionsPanel.new()
+	vrm_3d_panel.before_settings_change.connect(push_undo_snapshot)
+	vrm_3d_panel.manifest_3d_settings_changed.connect(func(rebuild_full: bool) -> void:
+		_mark_dirty(true)
+		if rebuild_full:
+			_rebuild_rig_preserving_state()
+		elif canvas_3d_view != null and canvas_3d_view.preview_rig != null:
+			canvas_3d_view.preview_rig.manifest = working_manifest.duplicate(true)
+			canvas_3d_view.preview_rig.apply_camera_and_lighting_from_manifest()
+			canvas_3d_view.sync_orbit_from_manifest_camera()
+		_sync_json_editor_from_manifest()
+	)
+	vrm_3d_panel.bone_pose_recorded.connect(func(bname: String, quat: Quaternion) -> void:
+		if active_clip_name.is_empty():
+			return
+		push_undo_snapshot()
+		var rig := canvas_3d_view.preview_rig
+		var is_hips: bool = rig.humanoid_to_skel.get("Hips") == bname
+		var pos := rig.skeleton.get_bone_pose_position(rig.skeleton.find_bone(bname)) if is_hips else Vector3.ZERO
+		_write_3d_bone_keyframe(bname, scrub_time, quat, pos, is_hips)
+		canvas_3d_view.is_scrubbing_mode = true
+		_rebuild_rig_preserving_state()
+		_sync_json_editor_from_manifest()
+		_set_feedback("3D SLERP keyframe recorded in '%s' (t=%.2fs) → %s." % [active_clip_name, scrub_time, bname], "success")
+	)
+	vrm_3d_panel.bone_pose_mirrored_lr.connect(func(src_bone: String, dst_bone: String, mirrored_q: Quaternion) -> void:
+		if active_clip_name.is_empty():
+			return
+		push_undo_snapshot()
+		_write_3d_bone_keyframe(dst_bone, scrub_time, mirrored_q, Vector3.ZERO, false)
+		canvas_3d_view.is_scrubbing_mode = true
+		_rebuild_rig_preserving_state()
+		_sync_json_editor_from_manifest()
+		_set_feedback("3D pose mirrored (%s ⇄ %s) at t=%.2fs." % [src_bone, dst_bone, scrub_time], "success")
+	)
+	vrm_3d_panel.bone_tracks_cleared.connect(func(bname: String) -> void:
+		var clips: Dictionary = working_manifest.get("clips", {})
+		if clips.has(active_clip_name):
+			var t3d: Dictionary = clips[active_clip_name].get("tracks_3d", {})
+			if t3d.get("bones") is Dictionary and (t3d["bones"] as Dictionary).has(bname):
+				push_undo_snapshot()
+				(t3d["bones"] as Dictionary).erase(bname)
+				_rebuild_rig_preserving_state()
+				_sync_json_editor_from_manifest()
+				_set_feedback("3D track of '%s' cleaned in '%s'." % [bname, active_clip_name], "info")
+	)
+	vrm_3d_panel.expression_weight_edited.connect(func(ename: String, weight: float, force_record: bool) -> void:
+		if active_clip_name.is_empty():
+			return
+		if force_record or (canvas_3d_view.auto_keyframe and canvas_3d_view.is_scrubbing_mode):
+			push_undo_snapshot()
+			_write_3d_expression_keyframe(ename, scrub_time, weight)
+			canvas_3d_view.is_scrubbing_mode = true
+			_rebuild_rig_preserving_state()
+			_sync_json_editor_from_manifest()
+			_set_feedback("Expression '%s' = %d%% recorded at t=%.2fs." % [ename, int(round(weight * 100.0)), scrub_time], "success")
+	)
+	vrm_3d_panel.request_replace_3d_model.connect(func() -> void: fd_replace_3d_model.popup_centered_ratio(0.68))
+	vrm_3d_panel.request_import_vrma_clip.connect(func() -> void: fd_import_vrma_clip.popup_centered_ratio(0.68))
+	vrm_3d_panel.request_export_baked_glb.connect(func() -> void:
+		fd_export_baked_glb.current_file = editing_pet_id + "_baked.glb"
+		fd_export_baked_glb.popup_centered_ratio(0.68)
+	)
+	subtabs.add_child(vrm_3d_panel)
 
 # ---------------------------------------------------------------------------
 # Workspace 1..5 Builders
@@ -1141,7 +1959,11 @@ func _build_subtab_clip_and_pose(subtabs: TabContainer) -> void:
 func _build_workspace_1_triggers_and_zones(tabs: TabContainer) -> void:
 	triggers_zones_tab = StudioTriggersAndZonesTab.new()
 	triggers_zones_tab.name = "TriggersZones"
+	triggers_zones_tab.request_default_rules.connect(_add_missing_default_rules)
+	triggers_zones_tab.condition_error.connect(func(msg: String) -> void: _set_feedback(msg, "error"))
+	triggers_zones_tab.before_change.connect(push_undo_snapshot)
 	triggers_zones_tab.triggers_or_hitboxes_modified.connect(func() -> void:
+		preview_rig.manifest["behavior"] = working_manifest.get("behavior",{})
 		preview_rig.manifest["hitboxes"] = working_manifest.get("hitboxes", [])
 		preview_rig.manifest["triggers"] = working_manifest.get("triggers", [])
 		preview_behavior.reload_rules_from_rig()
@@ -1155,14 +1977,38 @@ func _build_workspace_1_triggers_and_zones(tabs: TabContainer) -> void:
 	)
 	triggers_zones_tab.request_focus_hitbox_tool.connect(func() -> void:
 		canvas_view.set_tool_mode(StudioCanvasView.ToolMode.HITBOX)
-		_set_feedback("Herramienta '🔲 Zona Click' activa en el lienzo: arrastra para mover, esquina amarilla para redimensionar, doble clic para probar.", "info")
+		_set_feedback("'🔲 Click Area' tool active on canvas: drag to move, yellow corner to resize, double-click to test.", "info")
 	)
 	triggers_zones_tab.request_test_zone_click.connect(func(zid: String) -> void:
 		_exit_scrub_mode()
 		preview_behavior.on_pet_zone_clicked_by_id(zid, "left")
-		_set_feedback("Simulado clic sobre la zona '%s'." % zid, "success")
+		_set_feedback("Simulated click on area '%s'." % zid, "success")
 	)
 	tabs.add_child(triggers_zones_tab)
+
+## Existing profiles may intentionally have just one rule. Only add defaults
+## on explicit request, without re-enabling or replacing any authored rule.
+func _add_missing_default_rules() -> void:
+	if _read_only:
+		return
+	var rules: Array = working_manifest.get("triggers", [])
+	var ids := {}
+	for rule in rules:
+		ids[rule.id] = true
+	var additions := []
+	for rule in PetSchema.build_v2_triggers_from_legacy_behavior(working_manifest.behavior, working_manifest.clips):
+		if not ids.has(rule.id) and rules.size() + additions.size() < PetSchema.MAX_TRIGGERS:
+			additions.append(rule)
+			ids[rule.id] = true
+	if additions.is_empty():
+		_set_feedback("No built-in reactions can be added to these clips.")
+		return
+	push_undo_snapshot()
+	rules.append_array(additions)
+	working_manifest["triggers"] = rules
+	triggers_zones_tab.refresh_all()
+	triggers_zones_tab.triggers_or_hitboxes_modified.emit()
+	_set_feedback("%d rules added. You can test them, undo, or save." % additions.size(), "success")
 
 func _build_workspace_2_grid_wizard(tabs: TabContainer) -> void:
 	grid_wizard_tab = StudioGridWizardTab.new()
@@ -1173,10 +2019,10 @@ func _build_workspace_2_grid_wizard(tabs: TabContainer) -> void:
 			overlay_app.load_and_activate_pet(new_pid)
 		if was_converted:
 			switch_workspace_mode(WorkspaceMode.PIXEL_EDITOR)
-			_set_feedback("Mascota Multi-Grid creada y desglosada en frames nativos editables al píxel: " + new_pid, "success")
+			_set_feedback("Multi-Grid pet created and split into native pixel-editable frames: " + new_pid, "success")
 		else:
 			switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
-			_set_feedback("Mascota Multi-Grid creada y activada en el escritorio: " + new_pid, "success")
+			_set_feedback("Multi-Grid pet created and activated on desktop: " + new_pid, "success")
 	)
 	grid_wizard_tab.request_convert_current_pet_to_native.connect(convert_current_pet_to_native)
 	tabs.add_child(grid_wizard_tab)
@@ -1184,12 +2030,14 @@ func _build_workspace_2_grid_wizard(tabs: TabContainer) -> void:
 func _build_workspace_3_frame_pixel_editor(tabs: TabContainer) -> void:
 	frame_pixel_editor = StudioFramePixelEditor.new()
 	frame_pixel_editor.name = "PixelEditor"
+	frame_pixel_editor.drafts_changed.connect(_refresh_dirty_badge)
+	frame_pixel_editor.frame_error.connect(func(msg: String) -> void: _set_feedback(msg,"error"))
 	frame_pixel_editor.frame_saved_to_pet.connect(func(rel_file: String, updated_tex: ImageTexture) -> void:
 		working_textures[rel_file] = updated_tex
 		_rebuild_rig_preserving_state()
 		if overlay_app != null and overlay_app.active_pet_id == editing_pet_id:
 			overlay_app.load_and_activate_pet(editing_pet_id)
-		_set_feedback("Fotograma guardado en disco y actualizado en vivo: " + rel_file, "success")
+		_set_feedback("Frame saved to disk and live updated: " + rel_file, "success")
 	)
 	frame_pixel_editor.variant_duplicated.connect(func(n_idx: int, new_vname: String, new_rel: String, new_tex: ImageTexture) -> void:
 		var nodes: Array = working_manifest.get("nodes", [])
@@ -1202,84 +2050,146 @@ func _build_workspace_3_frame_pixel_editor(tabs: TabContainer) -> void:
 			_mark_dirty(false)
 			_rebuild_rig_preserving_state()
 			_refresh_all_ui()
-			_set_feedback("Fotograma duplicado como nueva variante '%s'." % new_vname, "success")
+			_set_feedback("Frame duplicated as new variant '%s'." % new_vname, "success")
 	)
 	frame_pixel_editor.request_unpack_strips_to_native.connect(convert_current_pet_to_native)
 	tabs.add_child(frame_pixel_editor)
+
+func _selected_library_pet() -> String:
+	var selected := library_list.get_selected_items()
+	return str(library_list.get_item_metadata(selected[0])) if not selected.is_empty() else ""
+
+func _update_library_actions() -> void:
+	var pid := _selected_library_pet()
+	_library_clone_btn.disabled = pid.is_empty()
+	_delete_pet_btn.disabled = pid.is_empty() or PetPackIO.is_builtin_pet(pid)
+	_delete_pet_btn.tooltip_text = PetPackIO.BUILTIN_READ_ONLY if _delete_pet_btn.disabled else "Move to trash"
+
+func _activate_pet(pid: String) -> void:
+	if pid.is_empty():
+		return
+	if overlay_app != null and not overlay_app.load_and_activate_pet(pid):
+		_set_feedback("Could not activate the pet.", "error")
+		return
+	if editing_pet_id != pid:
+		load_pet_for_editing(pid, false)
+	_set_feedback("Activate on desktop · " + str(working_manifest.name), "success")
+
+func _clone_current_pet() -> void:
+	_clone_pet(editing_pet_id)
+
+func _clone_pet(pid: String, new_name := "") -> void:
+	if pid.is_empty():
+		return
+	var nm := new_name.strip_edges()
+	if nm.is_empty():
+		var base := ("Copy of " + str(_library_names.get(pid, pid))).left(75)
+		nm = base
+		var suffix := 2
+		while nm in _library_names.values():
+			nm = "%s (%d)" % [base, suffix]
+			suffix += 1
+	var nid := PetPackIO.duplicate_pet(pid, nm, nm)
+	if nid.is_empty():
+		_set_feedback("Could not clone the pet.", "error")
+		return
+	new_pet_name_edit.clear()
+	load_pet_for_editing(nid, false)
+	switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
+	_set_feedback("Custom copy created · %s" % nid, "success")
+
+func _confirm_delete_pet() -> void:
+	var pid := _selected_library_pet()
+	if pid.is_empty() or PetPackIO.is_builtin_pet(pid):
+		return
+	var dialog := ConfirmationDialog.new()
+	dialog.title = "Delete custom pet"
+	dialog.dialog_text = "Move «%s» (%s) and its files to the trash?" % [_library_names[pid], pid]
+	if (editing_pet_id == pid and _is_dirty) or frame_pixel_editor.drafts.count(pid) > 0:
+		dialog.dialog_text += "\nUnsaved changes for this pet will be lost."
+	dialog.ok_button_text = "Move to trash"
+	dialog.cancel_button_text = "Cancel"
+	dialog.confirmed.connect(func() -> void:
+		var result: Dictionary = overlay_app.delete_custom_pet(pid)
+		if not result.ok:
+			_set_feedback(result.error, "error")
+	)
+	dialog.visibility_changed.connect(func() -> void:
+		if not dialog.visible:
+			dialog.queue_free()
+	)
+	add_child(dialog)
+	dialog.popup_centered()
+
+func on_pet_deleted(pid: String, active_id: String) -> void:
+	frame_pixel_editor.drafts.discard_pet(pid)
+	if editing_pet_id == pid:
+		load_pet_for_editing(active_id, false)
+	else:
+		_refresh_library_tab()
+	_set_feedback("Pet sent to trash · " + pid, "success")
 
 func _build_workspace_4_packages_and_library(tabs: TabContainer) -> void:
 	# Full-Width 2-Column Package & Library Dashboard!
 	var split := HSplitContainer.new()
 	split.name = "Packages"
-	split.split_offset = 585
+	split.split_offset = -110
 	tabs.add_child(split)
 
 	# Left Column: Installed Local Library
-	var c_lib := StudioTheme.make_card(split, "Biblioteca Local de Mascotas Instaladas", StudioTheme.ACCENT_CYAN)
+	var c_lib := StudioTheme.make_card(split, "My Library", StudioTheme.ACCENT_CYAN)
 	var sub_l := Label.new()
-	sub_l.text = "Selecciona cualquier mascota instalada para editarla en Pet Studio, activarla en tu escritorio o exportarla como paquete .petpack."
+	sub_l.text = "Double-click to activate. Clone a built-in pet to customize it."
 	sub_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	sub_l.add_theme_font_size_override("font_size", 11)
 	sub_l.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	c_lib.add_child(sub_l)
 
 	library_list = ItemList.new()
+	library_list.fixed_icon_size = Vector2i(27,27)
+	library_list.add_theme_constant_override("v_separation",4)
 	library_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	library_list.item_selected.connect(func(_idx: int) -> void: _update_library_actions())
 	library_list.item_activated.connect(func(idx: int) -> void:
-		var pid := str(library_list.get_item_metadata(idx))
-		load_pet_for_editing(pid, false)
-		if overlay_app != null:
-			overlay_app.load_and_activate_pet(pid)
+		_activate_pet(str(library_list.get_item_metadata(idx)))
 	)
 	c_lib.add_child(library_list)
 
-	var r_act := HBoxContainer.new()
-	r_act.add_theme_constant_override("separation", 6)
+	var r_act := HFlowContainer.new()
+	r_act.add_theme_constant_override("h_separation", 6)
 	c_lib.add_child(r_act)
 
-	var b_act := _add_btn(r_act, "✔ Cargar en Studio y Overlay", func() -> void:
-		var sel := library_list.get_selected_items()
-		if not sel.is_empty():
-			var pid := str(library_list.get_item_metadata(sel[0]))
-			load_pet_for_editing(pid, false)
-			if overlay_app != null:
-				overlay_app.load_and_activate_pet(pid)
-	)
+	var b_act := _add_btn(r_act, "Load and activate", func() -> void: _activate_pet(_selected_library_pet()))
 	StudioTheme.style_button(b_act, "primary")
 
-	_add_btn(r_act, "📦 Exportar .petpack...", func() -> void:
-		fd_export_pack.current_file = editing_pet_id + ".petpack"
-		fd_export_pack.popup_centered_ratio(0.68)
+	_add_btn(r_act, "📦 Export .petpack...", func() -> void:
+		_choose_export_path(_selected_library_pet())
 	)
-	var b_open_dir := _add_btn(r_act, "📂 Abrir Carpeta de Pets", func() -> void:
+	_delete_pet_btn = _add_btn(r_act, "Delete…", _confirm_delete_pet)
+	StudioTheme.style_button(_delete_pet_btn, "danger")
+	var b_open_dir := _add_btn(r_act, "Open folder", func() -> void:
 		open_pets_directory("")
 	)
-	b_open_dir.tooltip_text = "Abrir en el gestor de archivos: " + PetPackIO.get_pets_root_abs()
+	b_open_dir.tooltip_text = "Open in file manager: " + PetPackIO.get_pets_root_abs()
 	var b_reload_lib := _add_btn(r_act, "↻", func() -> void:
-		_refresh_top_pet_switcher()
 		_refresh_library_tab()
-		_set_feedback("Biblioteca local recargada desde: " + PetPackIO.get_pets_root_abs(), "info")
+		_catalog.clear()
+		_refresh_examples_catalog()
+		_set_feedback("Local library reloaded from: " + PetPackIO.get_pets_root_abs(), "info")
 	)
-	b_reload_lib.tooltip_text = "Recargar lista de mascotas desde la carpeta local"
+	b_reload_lib.tooltip_text = "Reload pet list from local folder"
 
 	var r_dup := HBoxContainer.new()
 	r_dup.add_theme_constant_override("separation", 6)
 	c_lib.add_child(r_dup)
 
 	new_pet_name_edit = LineEdit.new()
-	new_pet_name_edit.placeholder_text = "Nombre para duplicar la mascota actual..."
+	new_pet_name_edit.placeholder_text = "Copy name (optional)"
 	new_pet_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	r_dup.add_child(new_pet_name_edit)
 
-	_add_btn(r_dup, "⎘ Duplicar Mascota", func() -> void:
-		var nm := new_pet_name_edit.text.strip_edges()
-		if nm.is_empty():
-			nm = str(working_manifest.get("name", "Mascota")) + " Copia"
-		var nid := PetPackIO.duplicate_pet(editing_pet_id, nm, nm)
-		if not nid.is_empty():
-			new_pet_name_edit.text = ""
-			load_pet_for_editing(nid, false)
-			_set_feedback("Copia creada: %s" % nid, "success")
+	_library_clone_btn = _add_btn(r_dup, "Clone and Edit", func() -> void:
+		_clone_pet(_selected_library_pet(), new_pet_name_edit.text)
 	)
 
 	# Right Column: External .petpack Catalog, Security Auditor & Linux Telemetry
@@ -1288,13 +2198,39 @@ func _build_workspace_4_packages_and_library(tabs: TabContainer) -> void:
 	right_col.add_theme_constant_override("separation", 8)
 	split.add_child(right_col)
 
-	var c_cat := StudioTheme.make_card(right_col, "Catálogo examples_packs/ e Inspector de Seguridad (.petpack)", StudioTheme.ACCENT_AMBER)
+	var c_cat := StudioTheme.make_card(right_col, "Example catalog", StudioTheme.ACCENT_AMBER)
 	c_cat.get_parent().size_flags_vertical = Control.SIZE_EXPAND_FILL
 	c_cat.size_flags_vertical = Control.SIZE_EXPAND_FILL
 
+	var filters := HBoxContainer.new()
+	filters.add_theme_constant_override("separation",8)
+	c_cat.add_child(filters)
+	catalog_search.placeholder_text = "Find a pet or reaction…"
+	catalog_search.clear_button_enabled = true
+	catalog_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	catalog_search.text_changed.connect(func(_q: String) -> void: _show_catalog())
+	filters.add_child(catalog_search)
+	for label in ["All pets","2D","3D","One piece","Sprite sheets"]:
+		catalog_mode.add_item(label)
+	catalog_mode.item_selected.connect(func(_idx: int) -> void: _show_catalog())
+	filters.add_child(catalog_mode)
+	_catalog_count.add_theme_color_override("font_color",StudioTheme.TEXT_SECONDARY)
+	_catalog_count.custom_minimum_size.x = 48
+	_catalog_count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	filters.add_child(_catalog_count)
 	examples_list = ItemList.new()
 	examples_list.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	examples_list.custom_minimum_size = Vector2(0, 150)
+	examples_list.custom_minimum_size = Vector2(340, 184)
+	examples_list.icon_mode = ItemList.ICON_MODE_TOP
+	examples_list.fixed_icon_size = Vector2i(106,106)
+	examples_list.max_text_lines = 2
+	examples_list.add_theme_constant_override("h_separation", 8)
+	examples_list.add_theme_constant_override("v_separation", 12)
+	examples_list.resized.connect(_layout_catalog)
+	examples_list.item_activated.connect(func(idx: int) -> void:
+		_inspect_package_path(str(examples_list.get_item_metadata(idx)))
+		_open_catalog_selection()
+	)
 	examples_list.item_selected.connect(func(idx: int) -> void:
 		var ppath := str(examples_list.get_item_metadata(idx))
 		_inspect_package_path(ppath)
@@ -1306,21 +2242,17 @@ func _build_workspace_4_packages_and_library(tabs: TabContainer) -> void:
 	r_imp.add_theme_constant_override("v_separation", 6)
 	c_cat.add_child(r_imp)
 
-	var b_inst := _add_btn(r_imp, "📥 Instalar Seleccionado", func() -> void:
-		if not _inspected_pack_path.is_empty():
-			_import_and_open_pack(_inspected_pack_path)
-		else:
-			_set_feedback("Selecciona primero un paquete de la lista o examina un archivo del disco.", "warn")
-	)
-	StudioTheme.style_button(b_inst, "primary")
+	_install_pack_btn = _add_btn(r_imp, "Install and activate", _open_catalog_selection)
+	StudioTheme.style_button(_install_pack_btn, "primary")
+	_install_pack_btn.disabled = true
 
-	_add_btn(r_imp, "🔍 Examinar Disco...", func() -> void:
+	_add_btn(r_imp, "🔍 Browse...", func() -> void:
 		fd_import_pack.popup_centered_ratio(0.68)
 	)
-	_add_btn(r_imp, "👻 Salir Fantasma", func() -> void:
+	_add_btn(r_imp, "👻 Exit Ghost Mode", func() -> void:
 		if overlay_app != null:
 			overlay_app.set_ghost_mode(false, false)
-			_set_feedback("Modo Fantasma desactivado en el overlay.", "info")
+			_set_feedback("Ghost Mode disabled in the overlay.", "info")
 	)
 
 	var insp_card := PanelContainer.new()
@@ -1329,12 +2261,12 @@ func _build_workspace_4_packages_and_library(tabs: TabContainer) -> void:
 
 	pack_inspector_lbl = RichTextLabel.new()
 	pack_inspector_lbl.bbcode_enabled = true
-	pack_inspector_lbl.fit_content = true
-	pack_inspector_lbl.custom_minimum_size = Vector2(0, 74)
-	pack_inspector_lbl.text = "[color=#94a3b8]Selecciona un paquete [b].petpack[/b] arriba (o arrástralo a la ventana) para auditar sus piezas, animaciones, tamaño y verificación anti-ejecutables antes de instalarlo.[/color]"
+	pack_inspector_lbl.fit_content = false
+	pack_inspector_lbl.custom_minimum_size = Vector2(0, 106)
+	pack_inspector_lbl.text = "[color=#94a3b8]Select a pet to see its reactions. You can also import a .petpack file from disk.[/color]"
 	insp_card.add_child(pack_inspector_lbl)
 
-	var c_tele := StudioTheme.make_card(right_col, "Telemetría Local 100% Offline (Contadores Linux)", StudioTheme.ACCENT_EMERALD, true)
+	var c_tele := StudioTheme.make_card(right_col, "Local activity", StudioTheme.ACCENT_EMERALD, true)
 	metrics_summary_lbl = Label.new()
 	metrics_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	metrics_summary_lbl.add_theme_font_size_override("font_size", 11)
@@ -1356,17 +2288,17 @@ func _build_workspace_5_json_sdk(tabs: TabContainer) -> void:
 	top_card.add_child(top)
 
 	var info := Label.new()
-	info.text = "{ } Manifiesto Declarativo en Vivo (manifest.json — PetSchema v2 · Paridad Bidireccional 100%)"
+	info.text = "{ } Live Declarative Manifest (manifest.json — PetSchema v2 · Bidirectional Parity 100%)"
 	info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	info.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
 	top.add_child(info)
 
-	_add_btn(top, "↻ Sincronizar desde Visual", func() -> void:
+	_add_btn(top, "↻ Synchronize from Visual", func() -> void:
 		_sync_json_editor_from_manifest()
-		_set_feedback("JSON actualizado desde el estado visual del Studio.", "info")
+		_set_feedback("JSON updated from the visual state of the Studio.", "info")
 	)
-	var b_val := _add_btn(top, "✔ Validar y Aplicar JSON al Personaje", _apply_json_editor_to_manifest)
-	StudioTheme.style_button(b_val, "primary")
+	_apply_json_btn = _add_btn(top, "✔ Validate and Apply JSON to Character", _apply_json_editor_to_manifest)
+	StudioTheme.style_button(_apply_json_btn, "primary")
 
 	json_editor = CodeEdit.new()
 	json_editor.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -1379,22 +2311,38 @@ func _build_workspace_5_json_sdk(tabs: TabContainer) -> void:
 # ---------------------------------------------------------------------------
 # File Dialogs & Drag-and-Drop Pipeline
 # ---------------------------------------------------------------------------
+func _choose_export_path(pid: String) -> void:
+	if pid.is_empty():
+		return
+	_export_pet_id = pid
+	fd_export_pack.current_file = pid + ".petpack"
+	fd_export_pack.popup_centered_ratio(0.68)
+
+func prepare_pet_export() -> bool:
+	return _read_only or _save_working_pet()
+
 func _build_file_dialogs() -> void:
-	fd_import_img = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.png, *.webp ; Imágenes PNG / WebP"], _on_new_part_image_picked)
-	fd_import_variant_img = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.png, *.webp ; Imágenes PNG / WebP"], _on_variant_image_picked)
-	fd_export_pack = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.petpack ; Paquete de Mascota (.petpack)"], func(path: String) -> void:
-		PetPackIO.save_pet_manifest(editing_pet_id, working_manifest)
+	fd_import_img = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.png, *.webp; PNG / WebP images"], _on_new_part_image_picked)
+	fd_import_variant_img = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.png, *.webp; PNG / WebP images"], _on_variant_image_picked)
+	fd_export_pack = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.petpack; Pet package (.petpack)"], func(path: String) -> void:
+		var pid := _export_pet_id if not _export_pet_id.is_empty() else editing_pet_id
+		_export_pet_id = ""
+		if pid == editing_pet_id and not prepare_pet_export():
+			return
 		var out_p := path if path.ends_with(".petpack") else (path + ".petpack")
-		if PetPackIO.export_petpack(editing_pet_id, out_p) == OK:
-			_mark_dirty(false)
+		var err := PetPackIO.export_petpack(pid, out_p)
+		if err == OK:
 			_refresh_examples_catalog()
-			_set_feedback("Paquete .petpack exportado correctamente en: " + out_p, "success")
+			_set_feedback("Desktop pet .petpack export successfully to: " + out_p, "success")
+		else:
+			_set_feedback("Failed to export the package (%s)." % error_string(err), "error")
 	)
-	fd_import_pack = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.petpack, *.zip ; Paquete de Mascota (.petpack)"], func(path: String) -> void:
+	fd_export_pack.canceled.connect(func() -> void: _export_pet_id = "")
+	fd_import_pack = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.petpack, *.zip; Desktop pet package (.petpack)"], func(path: String) -> void:
 		_inspect_package_path(path)
 		_import_and_open_pack(path)
 	)
-	fd_ase_png = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.png ; Hoja Spritesheet PNG de Aseprite"], func(png_p: String) -> void:
+	fd_ase_png = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.png; Aseprite sprite sheet PNG"], func(png_p: String) -> void:
 		_pending_ase_png = png_p
 		var candidate_json := png_p.get_basename() + ".json"
 		if FileAccess.file_exists(candidate_json):
@@ -1403,9 +2351,16 @@ func _build_file_dialogs() -> void:
 			fd_ase_json.current_dir = png_p.get_base_dir()
 			fd_ase_json.popup_centered_ratio(0.68)
 	)
-	fd_ase_json = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.json ; Datos JSON de Aseprite"], func(json_p: String) -> void:
+	fd_ase_json = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.json; Aseprite JSON data"], func(json_p: String) -> void:
 		_finish_aseprite_import(_pending_ase_png, json_p)
 	)
+	fd_create_3d_pet = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.vrm, *.glb; 3D VRM 0.0/1.0 or GLB models"], _on_create_pet_from_3d_file)
+	fd_replace_3d_model = _make_fd(FileDialog.FILE_MODE_OPEN_FILE, ["*.vrm, *.glb; 3D VRM 0.0/1.0 or GLB models"], _on_replace_current_3d_model)
+	fd_import_vrma_clip = _make_fd(FileDialog.FILE_MODE_OPEN_FILES, ["*.vrma, *.glb; 3D VRMA or GLB animations"], _on_import_external_vrma_clip)
+	fd_import_vrma_clip.files_selected.connect(_import_motion_files)
+	fd_export_vrma = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.vrma; VRM 1.0 animation"], _on_export_vrma)
+	fd_export_motions = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.zip; Collection of VRMA animations"], _on_export_motions)
+	fd_export_baked_glb = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.glb; Binary glTF 2.0 3D scene (.glb)"], _on_export_baked_glb_picked)
 
 func _make_fd(mode: FileDialog.FileMode, filters: Array, cb: Callable) -> FileDialog:
 	var fd := FileDialog.new()
@@ -1418,47 +2373,213 @@ func _make_fd(mode: FileDialog.FileMode, filters: Array, cb: Callable) -> FileDi
 	return fd
 
 func _on_files_dropped(files: PackedStringArray) -> void:
+	if _is_3d_pet() and files.size() > 1 and Array(files).all(func(path): return path.get_extension().to_lower() == "vrma"):
+		_import_motion_files(files)
+		return
 	for f in files:
 		var ext := f.get_extension().to_lower()
+		if f.get_file().to_lower()=="animation-clips.json":
+			_create_2d(f)
+			return
 		if ext in ["petpack", "zip"]:
 			_inspect_package_path(f)
 			_import_and_open_pack(f)
 			return
+		elif ext in ["vrm", "glb"]:
+			_on_create_pet_from_3d_file(f)
+			return
+		elif ext == "vrma":
+			if _is_3d_pet():
+				_on_import_external_vrma_clip(f)
+			else:
+				_set_feedback("Open a 3D avatar (.vrm / .glb) first to apply the .vrma file.", "warn")
+			return
 		elif ext in ["png", "webp"]:
 			if right_tabs != null and right_tabs.current_tab == WorkspaceMode.MULTI_GRID:
 				grid_wizard_tab.load_grid_image_from_path(f)
-				_set_feedback("Hoja cargada en Multi-Grid: " + f.get_file(), "success")
-			else:
+				_set_feedback("Sprite sheet loaded into Multi-Grid: " + f.get_file(), "success")
+			elif not _is_3d_pet():
 				_on_new_part_image_picked(f)
 
+func _on_create_pet_from_3d_file(abs_path: String) -> void:
+	var raw_name := abs_path.get_file().get_basename().capitalize()
+	var res := PetPackIO.create_pet_from_external_3d_file(raw_name, abs_path, canvas_3d_view.preview_rig)
+	if bool(res.get("ok", false)):
+		var new_pid := str(res["pet_id"])
+		load_pet_for_editing(new_pid, false)
+		if overlay_app != null and not overlay_app.load_and_activate_pet(new_pid):
+			_set_feedback("Failed to activate the 3D model. Previous pet is retained.", "error")
+			return
+		switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
+		_set_feedback("3D pet created and activated from '%s' (%s)." % [abs_path.get_file(), str(res.get("format", "3d")).to_upper()], "success")
+	else:
+		_set_feedback("3D file rejected: " + str(res.get("error", "")), "error")
+
+func _on_replace_current_3d_model(abs_path: String) -> void:
+	if not _is_3d_pet() or _read_only:
+		return
+	var rig := canvas_3d_view.preview_rig
+	var candidate := working_manifest.duplicate(true)
+	var result := ManifestEdits.replace_model(candidate, working_models_3d, rig, abs_path, rig.skeleton != null)
+	if not result.ok:
+		_set_feedback(result.error, "error")
+		return
+	push_undo_snapshot()
+	working_manifest = candidate
+	selected_node_idx = 0
+	_bone_search.clear()
+	_find_bones("")
+	motion_session.reset_clipboards()
+	canvas_3d_view.sync_orbit_from_manifest_camera()
+	_rebuild_rig_preserving_state()
+	_refresh_all_ui()
+	var detail := "Clips and rules were adapted to the new model type. " if result.changed_type else ""
+	if not result.unmapped.is_empty():
+		detail = "%d controls were not matched. " % result.unmapped.size()
+	elif result.retargeted > 0:
+		detail = "%d tracks were adapted to the new skeleton. " % result.retargeted
+	_set_feedback(detail + "Preview of %s. Save to apply or use Ctrl+Z to undo." % result.file, "warn")
+
+func _on_import_external_vrma_clip(abs_path: String) -> void:
+	_import_motion_files(PackedStringArray([abs_path]))
+
+func _import_motion_files(paths: PackedStringArray) -> void:
+	if not _is_3d_pet() or _read_only:
+		return
+	var candidate := working_manifest.duplicate(true)
+	var added := []
+	var skipped := PackedStringArray()
+	for path in paths:
+		var result := ManifestEdits.add_animation(candidate, working_models_3d, canvas_3d_view.preview_rig, path)
+		if result.ok:
+			added.append_array(result.clips)
+		else:
+			skipped.append(path.get_file() + " · " + str(result.error))
+	if added.is_empty():
+		if not skipped.is_empty():
+			_set_feedback(skipped[0], "error")
+		return
+	push_undo_snapshot()
+	working_manifest = candidate
+	active_clip_name = added[0]
+	scrub_time = 0.0
+	_rebuild_rig_preserving_state()
+	_refresh_all_ui()
+	_select_motion(active_clip_name, false)
+	var message := "%d clips were added." % added.size()
+	if not skipped.is_empty():
+		message += " %d files were skipped. " % skipped.size() + skipped[0]
+	_set_feedback(message, "success" if skipped.is_empty() else "warn")
+
+func _on_export_vrma(path: String) -> void:
+	if not _is_3d_pet():
+		return
+	if path.get_extension().to_lower() != "vrma":
+		path += ".vrma"
+	var result := canvas_3d_view.preview_rig.encode_vrma(active_clip_name)
+	if not result.ok:
+		_set_feedback(result.error, "error")
+		return
+	var err := PetPackIO.save_bytes(path, result.buffer)
+	if err != OK:
+		_set_feedback("Error writing animation. " + error_string(err), "error")
+		return
+	_set_feedback("Animation saved · %s · %d tracks" % [path.get_file(), result.channels], "success")
+
+func _on_export_motions(path: String) -> void:
+	if not _is_3d_pet():
+		return
+	if path.get_extension().to_lower() != "zip":
+		path += ".zip"
+	var result := canvas_3d_view.preview_rig.export_motion_library(path)
+	if not result.ok:
+		_set_feedback(result.error, "error")
+	elif not result.omitted.is_empty():
+		_set_feedback("%d clips saved. %d detailed omissions in catalog.json." % [result.count, result.omitted.size()], "warn")
+	else:
+		_set_feedback("%d VRMA files saved to %s." % [result.count, path.get_file()], "success")
+
+func _on_export_baked_glb_picked(dest_abs_path: String) -> void:
+	if not _is_3d_pet() or canvas_3d_view == null or canvas_3d_view.preview_rig == null:
+		return
+	var res := canvas_3d_view.preview_rig.export_baked_glb(dest_abs_path)
+	if bool(res.get("ok", false)):
+		_set_feedback("3D scene + clips exported to standard GLB (%.1f KB): %s" % [float(res["bytes"]) / 1024.0, str(res["path"])], "success")
+	else:
+		_set_feedback("Error exporting GLB: " + str(res.get("error", "")), "error")
+
 func _finish_aseprite_import(png_p: String, json_p: String) -> void:
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		return
 	var nodes: Array = working_manifest.get("nodes", [])
 	var target_id := str(nodes[selected_node_idx]["id"]) if (selected_node_idx >= 0 and selected_node_idx < nodes.size()) else "ase_sprite"
 	var res := PetTemplatesAndImporters.import_aseprite_sheet_into_pet(editing_pet_id, png_p, json_p, target_id, working_manifest)
 	if bool(res.get("ok", false)):
 		PetPackIO.save_pet_manifest(editing_pet_id, working_manifest)
 		load_pet_for_editing(editing_pet_id, true)
-		_set_feedback("Hoja Aseprite importada: tags %s en '%s'" % [JSON.stringify(res["tags"]), str(res["node_id"])], "success")
+		_set_feedback("Aseprite sheet imported: tags %s in '%s'" % [JSON.stringify(res["tags"]), str(res["node_id"])], "success")
 	else:
-		_set_feedback("No se pudo importar Aseprite: " + str(res.get("error", "")), "error")
+		_set_feedback("Failed to import Aseprite: " + str(res.get("error", "")), "error")
+
+func _layout_catalog() -> void:
+	var width := maxi(160, int(examples_list.size.x) - 32)
+	var cols := clampi(width / 155, 1, 4)
+	examples_list.max_columns = cols
+	examples_list.fixed_column_width = width / cols - 10
 
 func _inspect_package_path(abs_path: String) -> void:
-	_inspected_pack_path = abs_path
-	var info := PetTemplatesAndImporters.inspect_petpack(abs_path)
-	if not bool(info.get("ok", false)):
-		pack_inspector_lbl.text = "[color=#fb7185][b]✖ Paquete rechazado:[/b] %s[/color]" % str(info.get("error", ""))
+	_inspected_pack_path = ""
+	_install_pack_btn.disabled = true
+	var info := _catalog.inspect(abs_path)
+	pack_inspector_lbl.clear()
+	if not info.ok:
+		pack_inspector_lbl.push_color(StudioTheme.ACCENT_AMBER)
+		pack_inspector_lbl.add_text("Package rejected · " + str(info.error))
+		pack_inspector_lbl.pop()
 		return
-	var kb := float(info["total_bytes"]) / 1024.0
-	var clips_joined := ", ".join(PackedStringArray(info["clips"]))
-	pack_inspector_lbl.text = (
-		"[color=#38bdf8][b]%s[/b][/color] ([code]%s[/code]) · Autor: %s · %.1f KB\n" +
-		"Piezas: [b]%d[/b] · Texturas: [b]%d[/b] · Animaciones ([b]%d[/b]): %s\n" +
-		"[color=#34d399]✔ %s[/color]"
-	) % [
-		str(info["name"]), str(info["id"]), str(info["author"]), kb,
-		int(info["node_count"]), (info["sprites"] as Array).size(), int(info["clip_count"]), clips_joined,
-		str(info["security_status"])
-	]
+	_inspected_pack_path = abs_path
+	var builtin := not _catalog_original(abs_path).is_empty()
+	var collision: bool = not builtin and PetPackIO.available_pet_id(info.id) != info.id
+	_install_pack_btn.disabled = false
+	if builtin:
+		_install_pack_btn.text = "Activate original"
+	else:
+		_install_pack_btn.text = "Install as copy" if collision else "Install and activate"
+	# Package text is plain text. Only the UI supplies formatting.
+	pack_inspector_lbl.push_color(StudioTheme.ACCENT_CYAN)
+	pack_inspector_lbl.push_bold()
+	pack_inspector_lbl.add_text("%s   ·   %s   ·   %.1f KiB uncompressed\n" % [info.name, str(info.rig_mode).to_upper(), info.total_bytes/1024.0])
+	pack_inspector_lbl.pop()
+	pack_inspector_lbl.pop()
+	pack_inspector_lbl.add_text("%s\n" % info.description)
+	pack_inspector_lbl.add_text("Pieces %d   ·   Clips %d   ·   Rules %d   ·   Zones %d\n" % [info.node_count,info.clip_count,info.trigger_count,info.hitbox_count])
+	pack_inspector_lbl.push_color(StudioTheme.ACCENT_AMBER if collision else StudioTheme.ACCENT_EMERALD)
+	if builtin:
+		pack_inspector_lbl.add_text("Built-in · To customize it, activate it and press \"Clone and Edit\".")
+	else:
+		pack_inspector_lbl.add_text("This ID already exists. Both versions will be retained." if collision else info.security_status)
+	pack_inspector_lbl.pop()
+	pack_inspector_lbl.tooltip_text = "%s  ·  %s\n%s" % [abs_path.get_file(),info.author,", ".join(PackedStringArray(info.clips))]
+
+## A catalogue shortcut opens the installed original. Explicitly importing
+## a file from disk always creates an independent, editable installation.
+func _catalog_original(path: String) -> String:
+	for id in PetPackIO.GENERATED_BUILTINS:
+		var preset: Dictionary = PetPackIO.GENERATED_BUILTINS[id]
+		if path == ProjectSettings.globalize_path(PetTemplatesAndImporters.EXAMPLES_DIR.path_join(preset.file)):
+			return id
+	return PetPackIO.builtin_for_pack(path)
+
+func _open_catalog_selection() -> void:
+	if _inspected_pack_path.is_empty():
+		_set_feedback("Select a package from the list or browse for a file.", "warn")
+		return
+	var id := _catalog_original(_inspected_pack_path)
+	if id.is_empty():
+		_import_and_open_pack(_inspected_pack_path)
+	else:
+		_activate_pet(id)
 
 func _import_and_open_pack(abs_path: String) -> void:
 	var res := PetPackIO.import_petpack(abs_path)
@@ -1467,33 +2588,114 @@ func _import_and_open_pack(abs_path: String) -> void:
 		load_pet_for_editing(pid, false)
 		if overlay_app != null:
 			overlay_app.load_and_activate_pet(pid)
-		_set_feedback("Paquete instalado y activado: %s (%s)" % [str(res["name"]), pid], "success")
+		var action := "Copy installed and activated" if res.get("copied", false) else "Package installed and activated"
+		_set_feedback("%s · %s (%s)" % [action, str(res["name"]), pid], "success")
 	else:
-		_set_feedback("Importación bloqueada: " + str(res.get("error", "")), "error")
+		_set_feedback("Import blocked: " + str(res.get("error", "")), "error")
+
+func _create_2d(source := "") -> void:
+	if is_instance_valid(new_companion):
+		new_companion.grab_focus()
+		return
+	new_companion = NewCompanion.new()
+	new_companion.visible = false
+	add_child(new_companion)
+	new_companion.created.connect(func(pid: String, activate: bool) -> void:
+		if activate and overlay_app:
+			overlay_app.load_and_activate_pet(pid)
+		if _is_dirty:
+			_refresh_library_tab()
+			_set_feedback("Created %s in Packages. Your current edits remain open."%pid,"success")
+		else:
+			load_pet_for_editing(pid,false)
+			switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
+			_set_feedback("Created %s · Edit poses here or open Triggers to tune reactions."%pid,"success"))
+	if overlay_app != null:
+		new_companion.engine.typing_response.mode = overlay_app.behavior.typing_response.mode
+	new_companion.open(overlay_app.metrics if overlay_app else null,source)
 
 func _on_create_from_template_id(id: int) -> void:
 	var idx := template_popup.get_item_index(id)
 	var tpl_id := str(template_popup.get_item_metadata(idx))
-	var raw_name := "Mi " + str(tpl_id).capitalize()
+	var raw_name := "My " + str(tpl_id).capitalize()
+	if PetTemplatesAndImporters.Starters.RECIPES.has(tpl_id):
+		raw_name = "My " + PetTemplatesAndImporters.Starters.RECIPES[tpl_id].id.capitalize()
 	var new_id := PetTemplatesAndImporters.create_pet_from_template(tpl_id, raw_name)
-	if not new_id.is_empty():
-		load_pet_for_editing(new_id, false)
-		if overlay_app != null:
-			overlay_app.load_and_activate_pet(new_id)
-		switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
-		_set_feedback("Nueva mascota creada desde plantilla '%s': %s" % [tpl_id, new_id], "success")
+	if new_id.is_empty():
+		_set_feedback("Could not create this template. Check the pet library folder.", "error")
+		return
+	if _is_dirty:
+		_refresh_library_tab()
+		_set_feedback("Created %s in Packages. Your current edits remain open." % new_id, "success")
+		return
+	load_pet_for_editing(new_id, false)
+	if overlay_app != null:
+		overlay_app.load_and_activate_pet(new_id)
+	switch_workspace_mode(WorkspaceMode.RIG_AND_ANIM)
+	_set_feedback("Created %s. Try typing, clicking or dragging." % raw_name, "success")
 
 # ---------------------------------------------------------------------------
 # Interactive Gizmo <-> Keyframe / Base Rig Sync
 # ---------------------------------------------------------------------------
+func _on_canvas_3d_bone_transformed(bone_name: String, new_quat: Quaternion, new_pos: Vector3, pos_modified: bool, committed: bool) -> void:
+	if _read_only:
+		return
+	if vrm_3d_panel != null:
+		vrm_3d_panel.sample_current_bone_and_expressions()
+	if canvas_3d_view.auto_keyframe and canvas_3d_view.is_scrubbing_mode and not active_clip_name.is_empty():
+		if committed:
+			push_undo_snapshot()
+			_write_3d_bone_keyframe(bone_name, scrub_time, new_quat, new_pos, pos_modified)
+			_rebuild_rig_preserving_state()
+			_sync_json_editor_from_manifest()
+			_set_feedback("Auto-Key 3D recorded in '%s' (t=%.2fs) → %s" % [active_clip_name, scrub_time, bone_name], "success")
+
+func _write_3d_bone_keyframe(bone_name: String, t: float, quat: Quaternion, pos: Vector3, write_pos: bool) -> void:
+	var clips: Dictionary = working_manifest.get("clips", {})
+	if not clips.has(active_clip_name):
+		return
+	var cdef: Dictionary = clips[active_clip_name]
+	if not (cdef.get("tracks_3d") is Dictionary):
+		cdef["tracks_3d"] = {"bones": {}, "expressions": {}}
+	var t3d: Dictionary = cdef["tracks_3d"]
+	if not (t3d.get("bones") is Dictionary):
+		t3d["bones"] = {}
+	var bones_d: Dictionary = t3d["bones"]
+	if not (bones_d.get(bone_name) is Dictionary):
+		bones_d[bone_name] = {}
+	var bt: Dictionary = bones_d[bone_name]
+	var qn := quat.normalized()
+	MotionTracks.upsert(bt.get_or_add("rotation_quat",[]),t,MotionTracks.rotation(qn))
+	if write_pos:
+		MotionTracks.upsert(bt.get_or_add("position_3d",[]),t,MotionTracks.xyz(pos))
+
+func _write_3d_expression_keyframe(expr_name: String, t: float, weight: float) -> void:
+	var clips: Dictionary = working_manifest.get("clips", {})
+	if not clips.has(active_clip_name):
+		return
+	var cdef: Dictionary = clips[active_clip_name]
+	if not (cdef.get("tracks_3d") is Dictionary):
+		cdef["tracks_3d"] = {"bones": {}, "expressions": {}}
+	var t3d: Dictionary = cdef["tracks_3d"]
+	if not (t3d.get("expressions") is Dictionary):
+		t3d["expressions"] = {}
+	var controller := canvas_3d_view.preview_rig.expr_controller
+	t3d.expressions = controller.canonical_curves(t3d.expressions)
+	var key := controller.canonical_name(expr_name)
+	MotionTracks.upsert(t3d.expressions.get_or_add(key,[]),t,clampf(weight,0,1))
+
 func _on_canvas_gizmo_transformed(node_idx: int, new_pos: Vector2, new_rot: float, new_scl: Vector2, new_piv: Vector2, committed: bool) -> void:
+	if _read_only:
+		return
 	var nodes: Array = working_manifest.get("nodes", [])
 	if node_idx < 0 or node_idx >= nodes.size():
 		return
 	var nd: Dictionary = nodes[node_idx]
 	var nid := str(nd["id"])
 
-	nd["pivot"] = [new_piv.x, new_piv.y]
+	if committed:
+		push_undo_snapshot()
+		nd["pivot"] = [new_piv.x, new_piv.y]
 
 	if canvas_view.auto_keyframe and canvas_view.is_scrubbing_mode and not active_clip_name.is_empty():
 		kf_pos_x.set_value_no_signal(new_pos.x)
@@ -1502,17 +2704,15 @@ func _on_canvas_gizmo_transformed(node_idx: int, new_pos: Vector2, new_rot: floa
 		kf_scl_x.set_value_no_signal(new_scl.x)
 		kf_scl_y.set_value_no_signal(new_scl.y)
 		if committed:
-			push_undo_snapshot()
 			_write_keyframe_data(nid, scrub_time, new_pos, new_rot, new_scl, "")
 			_rebuild_rig_preserving_state()
 			_sync_json_editor_from_manifest()
-			_set_feedback("Auto-Key grabado en '%s' (t=%.2fs) → %s" % [active_clip_name, scrub_time, nid], "success")
+			_set_feedback("Auto-Key recorded in '%s' (t=%.2fs) → %s" % [active_clip_name, scrub_time, nid], "success")
 	else:
 		if committed:
-			push_undo_snapshot()
-		nd["position"] = [new_pos.x, new_pos.y]
-		nd["rotation_deg"] = new_rot
-		nd["scale"] = [new_scl.x, new_scl.y]
+			nd["position"] = [new_pos.x, new_pos.y]
+			nd["rotation_deg"] = new_rot
+			nd["scale"] = [new_scl.x, new_scl.y]
 		_updating_part_ui = true
 		pos_x_spin.value = new_pos.x
 		pos_y_spin.value = new_pos.y
@@ -1529,12 +2729,29 @@ func _on_canvas_gizmo_transformed(node_idx: int, new_pos: Vector2, new_rot: floa
 # ---------------------------------------------------------------------------
 # UI Refresh & Authoring Operations
 # ---------------------------------------------------------------------------
+func _select_motion(id: String, play: bool) -> void:
+	if not working_manifest.clips.has(id):
+		return
+	active_clip_name = id
+	_refresh_clips_dropdown()
+	clip_opt.item_selected.emit(clip_opt.selected)
+	if play:
+		_toggle_clip_playback()
+
+func _refresh_motion_panel() -> void:
+	if _is_3d_pet() and motion_panel.is_inside_tree():
+		motion_panel.bind(canvas_3d_view.preview_rig,working_manifest,active_clip_name)
+
 func _refresh_all_ui() -> void:
+	_refresh_motion_panel()
 	pet_name_edit.text = str(working_manifest.get("name", ""))
 	pet_desc_edit.text = str(working_manifest.get("description", ""))
-	_refresh_top_pet_switcher()
 	_refresh_parts_list()
-	_refresh_part_inspector()
+	if _is_3d_pet():
+		if vrm_3d_panel != null and canvas_3d_view != null:
+			vrm_3d_panel.bind_3d_context(working_manifest, canvas_3d_view.preview_rig, selected_node_idx)
+	else:
+		_refresh_part_inspector()
 	_refresh_clips_dropdown()
 	_refresh_clip_inspector()
 	_refresh_behavior_tab()
@@ -1543,24 +2760,81 @@ func _refresh_all_ui() -> void:
 	_sync_json_editor_from_manifest()
 	if frame_pixel_editor != null:
 		frame_pixel_editor.bind_pet_context(editing_pet_id, working_manifest, working_textures, selected_node_idx)
+	if settings_tab != null:
+		settings_tab.refresh_all()
+	_refresh_mcp_footer_badge()
 	dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
 	dope_sheet.set_playhead(scrub_time)
 
-func _refresh_top_pet_switcher() -> void:
-	top_pet_opt.clear()
-	var pets := PetPackIO.list_installed_pets()
-	var sel := 0
-	for i in range(pets.size()):
-		var pm: Dictionary = pets[i]
-		top_pet_opt.add_item(str(pm["name"]), i)
-		top_pet_opt.set_item_metadata(i, str(pm["id"]))
-		if str(pm["id"]) == editing_pet_id:
-			sel = i
-	if pets.size() > 0:
-		top_pet_opt.select(sel)
+func _build_bone_search(parent: Control) -> void:
+	_bone_search_row.visible = false
+	parent.add_child(_bone_search_row)
+	_bone_search.clear_button_enabled = true
+	_bone_search.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_bone_search.text_changed.connect(_find_bones)
+	_bone_search.text_submitted.connect(func(_text): _jump_to_bone(1))
+	_bone_search_row.add_child(_bone_search)
+	_match_label.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
+	_bone_search_row.add_child(_match_label)
+	_add_btn(_bone_search_row, "↑", _jump_to_bone.bind(-1)).accessibility_name = "Previous bone"
+	_add_btn(_bone_search_row, "↓", _jump_to_bone.bind(1)).accessibility_name = "Next bone"
+
+func _find_bones(query: String) -> void:
+	var rig := canvas_3d_view.preview_rig
+	_bone_matches.clear()
+	_match_cursor = 0
+	_match_label.text = ""
+	var term := query.strip_edges()
+	if term.is_empty():
+		return
+	var targets := rig.editable_targets()
+	for i in targets.size():
+		var bone := targets[i]
+		var human := rig.target_label(bone)
+		if human.nocasecmp_to(term) == 0 or bone.nocasecmp_to(term) == 0:
+			_bone_matches.push_front(i)
+		elif (human + " " + bone).findn(term) >= 0:
+			_bone_matches.append(i)
+	if _bone_matches.is_empty():
+		_match_label.text = "No results"
+	else:
+		_jump_to_bone(0)
+
+func _jump_to_bone(step: int) -> void:
+	if _bone_matches.is_empty():
+		return
+	_match_cursor = posmod(_match_cursor + step, _bone_matches.size())
+	_match_label.text = "%d/%d" % [_match_cursor + 1, _bone_matches.size()]
+	var idx := _bone_matches[_match_cursor]
+	if idx < parts_list.item_count:
+		parts_list.select(idx)
+		parts_list.item_selected.emit(idx)
+		parts_list.ensure_current_is_visible.call_deferred()
 
 func _refresh_parts_list() -> void:
 	parts_list.clear()
+	if _is_3d_pet():
+		var rig3 := canvas_3d_view.preview_rig if canvas_3d_view != null else null
+		if rig3 != null and rig3.skeleton != null:
+			var skel := rig3.skeleton
+			for bi in range(skel.get_bone_count()):
+				var bname := skel.get_bone_name(bi)
+				var pidx := skel.get_bone_parent(bi)
+				var pstr := ("  (↳ %s)" % skel.get_bone_name(pidx)) if pidx >= 0 else ""
+				var htag := "✦ " if rig3.skel_to_humanoid.has(bname) else "🦴 "
+				parts_list.add_item(htag + bname + pstr)
+				parts_list.set_item_tooltip(bi, str(rig3.skel_to_humanoid.get(bname, bname)) + " Double-click to edit the pose")
+		elif rig3 != null:
+			var count := rig3.meshes_3d.size()
+			parts_list.add_item("Full model · " + ("1 mesh" if count == 1 else "%d meshes" % count))
+			parts_list.set_item_tooltip(0, "No skeleton. Select a frame and drag the model to rotate or move it.")
+			for i in range(1, rig3.parts.ids.size()):
+				var id := rig3.parts.ids[i]
+				parts_list.add_item("    ↳ " + rig3.target_label(id))
+				parts_list.set_item_tooltip(i, id.trim_prefix("part/") + "\nDouble-click to focus. Drag to rotate or move.")
+		_refresh_parts_selection_only()
+		return
+
 	var nodes: Array = working_manifest.get("nodes", [])
 	for i in range(nodes.size()):
 		var nd: Dictionary = nodes[i]
@@ -1573,19 +2847,32 @@ func _refresh_parts_list() -> void:
 func _refresh_parts_selection_only() -> void:
 	if selected_node_idx >= 0 and selected_node_idx < parts_list.item_count:
 		parts_list.select(selected_node_idx)
+		if _is_3d_pet():
+			parts_list.ensure_current_is_visible.call_deferred()
 
 func _refresh_part_inspector() -> void:
 	var nodes: Array = working_manifest.get("nodes", [])
 	if selected_node_idx < 0 or selected_node_idx >= nodes.size():
-		part_id_lbl.text = "Selecciona una pieza en la lista izquierda o en el lienzo."
+		_emitter_card.hide()
+		_sprite_card.hide()
+		part_id_lbl.text = "Select a part from the left list or from the canvas."
 		return
 	_updating_part_ui = true
 	var nd: Dictionary = nodes[selected_node_idx]
 	var cur_id := str(nd["id"])
-	part_id_lbl.text = "Pieza activa: %s  ·  Tipo: %s" % [cur_id, str(nd.get("kind", "sprite"))]
+	part_id_lbl.text = "Active part: %s  ·  Type: %s" % [cur_id, str(nd.get("kind", "sprite"))]
+	var emitter: bool = nd.get("kind") == "particles"
+	_sprite_card.visible = not emitter
+	_emitter_card.visible = emitter
+	if emitter:
+		var fx: Dictionary = nd.get("kpm_fx", {})
+		_particle_count.set_value_no_signal(fx.get("particle_rate_max", 24))
+		_particle_radius.set_value_no_signal(fx.get("particle_radius", 44.0))
+		_particle_lifetime.set_value_no_signal(fx.get("particle_lifetime", 1.15))
+		_particle_color.color = Color.from_string(fx.get("particle_color", "#64f4ff"), Color.WHITE)
 
 	parent_opt.clear()
-	parent_opt.add_item("(Raíz)", 0)
+	parent_opt.add_item("(Root)", 0)
 	parent_opt.set_item_metadata(0, "")
 	var sel_p := 0
 	var c := 1
@@ -1619,14 +2906,22 @@ func _refresh_part_inspector() -> void:
 		if str(vk) == def_v:
 			sel_v = vi
 		vi += 1
+	_sequence.bind({})
+	_include_in_hull.set_pressed_no_signal(nd.get("interactive",true))
+	_is_accessory.set_pressed_no_signal(nd.get("accessory",false))
+	_sprite_density.set_value_no_signal(float(nd.get("pixels_per_unit",1.0)))
+	_smooth_sprite.set_pressed_no_signal(nd.get("filter") == "linear")
 	if vi > 0:
 		variant_opt.select(sel_v)
 		var vinfo: Dictionary = vars[str(variant_opt.get_item_metadata(sel_v))]
 		hframes_spin.value = float(vinfo.get("hframes", 1))
 		vframes_spin.value = float(vinfo.get("vframes", 1))
 		vfps_spin.value = float(vinfo.get("fps", 8.0))
+		vfps_spin.editable = not vinfo.has("durations_ms") and not vinfo.has("driver")
+		_sequence.bind(vinfo)
 
 	var sp: Dictionary = nd.get("spring", {})
+	_spring_enabled.set_pressed_no_signal(sp.get("enabled", true))
 	stiff_spin.value = float(sp.get("stiffness", 220.0))
 	damp_spin.value = float(sp.get("damping", 16.0))
 	inertia_spin.value = float(sp.get("drag_inertia", 0.25))
@@ -1636,7 +2931,7 @@ func _refresh_part_inspector() -> void:
 	_updating_part_ui = false
 
 func _on_variant_selected() -> void:
-	if _updating_part_ui:
+	if _read_only or _updating_part_ui:
 		return
 	var nodes: Array = working_manifest.get("nodes", [])
 	if selected_node_idx < 0 or selected_node_idx >= nodes.size() or variant_opt.selected < 0:
@@ -1646,52 +2941,76 @@ func _on_variant_selected() -> void:
 	nd["default_variant"] = str(variant_opt.get_item_metadata(variant_opt.selected))
 	_refresh_part_inspector()
 	_rebuild_rig_preserving_state()
+	_sync_json_editor_from_manifest()
 
-func _on_part_field_edited() -> void:
-	if _updating_part_ui:
+func _commit_particle_color() -> void:
+	if selected_node_idx < 0 or selected_node_idx >= working_manifest.nodes.size():
 		return
-	var nodes: Array = working_manifest.get("nodes", [])
-	if selected_node_idx < 0 or selected_node_idx >= nodes.size():
+	var node: Dictionary = working_manifest.nodes[selected_node_idx]
+	if node.kind == "particles" and _particle_color.color != Color.from_string(node.kpm_fx.particle_color, Color.WHITE):
+		_edit_part_value("#" + _particle_color.color.to_html(), "kpm_fx.particle_color")
+
+func _part_spin(lo: float, hi: float, step: float, path: String) -> SpinBox:
+	var spin := _make_spin(lo, hi, step, Callable())
+	spin.value_changed.connect(_edit_part_value.bind(path))
+	return spin
+
+## Write only the edited property. SpinBox may round the displayed value of
+## other properties, especially imported fractional timings and spring gains.
+func _edit_part_value(value: Variant, path: String) -> void:
+	if _read_only or _updating_part_ui or _is_3d_pet() or selected_node_idx < 0 or selected_node_idx >= working_manifest.nodes.size():
 		return
-	var nd: Dictionary = nodes[selected_node_idx]
-	if parent_opt.selected >= 0:
-		nd["parent_id"] = str(parent_opt.get_item_metadata(parent_opt.selected))
-	nd["z_index"] = int(z_spin.value)
-	nd["position"] = [pos_x_spin.value, pos_y_spin.value]
-	nd["pivot"] = [piv_x_spin.value, piv_y_spin.value]
-	nd["rotation_deg"] = rot_spin.value
-	nd["scale"] = [scl_x_spin.value, scl_y_spin.value]
-
-	if variant_opt.selected >= 0:
-		var vname := str(variant_opt.get_item_metadata(variant_opt.selected))
-		var vars: Dictionary = nd.get("variants", {})
-		if vars.has(vname):
-			vars[vname]["hframes"] = int(hframes_spin.value)
-			vars[vname]["vframes"] = int(vframes_spin.value)
-			vars[vname]["fps"] = vfps_spin.value
-
-	nd["spring"] = {
-		"enabled": true,
-		"stiffness": stiff_spin.value,
-		"damping": damp_spin.value,
-		"drag_inertia": inertia_spin.value,
-		"float_amp": float_amp_spin.value,
-		"float_freq": float_freq_spin.value,
-		"float_phase": float(nd.get("spring", {}).get("float_phase", 0.0))
-	}
-	if not (nd.get("kpm_fx") is Dictionary):
-		nd["kpm_fx"] = {}
-	nd["kpm_fx"]["glow_boost"] = glow_spin.value
-
-	_mark_dirty(true)
+	var nd: Dictionary = working_manifest.nodes[selected_node_idx]
+	var field := path.get_slice(".",0)
+	var key := path.get_slice(".",1)
+	if field == "variant" and variant_opt.selected < 0:
+		return
+	push_undo_snapshot()
+	match field:
+		"position","pivot","scale":
+			nd[field][0 if key == "x" else 1] = value
+		"spring","kpm_fx":
+			nd[field][key] = int(value) if key == "particle_rate_max" else value
+		"variant":
+			var name := str(variant_opt.get_item_metadata(variant_opt.selected))
+			var info: Dictionary = nd.variants[name]
+			info[key] = int(value) if key in ["hframes","vframes"] else value
+			_sequence.bind(info)
+		"z_index":
+			nd.z_index = int(value)
+		_:
+			nd[field] = value
 	_refresh_parts_list()
 	_rebuild_rig_preserving_state()
 	_sync_json_editor_from_manifest()
 
+func _apply_sequence(changes: Dictionary) -> void:
+	if _read_only or selected_node_idx < 0 or selected_node_idx >= working_manifest.nodes.size() or variant_opt.selected < 0:
+		return
+	var nd: Dictionary = working_manifest.nodes[selected_node_idx]
+	var name := str(variant_opt.get_item_metadata(variant_opt.selected))
+	var info: Dictionary = nd.variants[name].duplicate(true)
+	for field in ["driver","durations_ms","origin","frames","turn_deg_sec"]:
+		info.erase(field)
+	info.merge(changes,true)
+	var problem := PetPackIO.ManifestAudit.check_variant(info,working_textures,true)
+	if not problem.is_empty():
+		_set_feedback(problem,"error")
+		return
+	push_undo_snapshot()
+	nd.variants[name] = PetSchema.SpriteSequence.sanitize(info)
+	_refresh_part_inspector()
+	_rebuild_rig_preserving_state()
+	_sync_json_editor_from_manifest()
+	_set_feedback("Clip applied to %s · %s" % [nd.id,name],"success")
+
 func _on_new_part_image_picked(abs_path: String) -> void:
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		return
 	var rel := PetPackIO.import_external_image_into_pet(editing_pet_id, abs_path)
 	if rel.is_empty():
-		_set_feedback("No se pudo importar la imagen seleccionada: " + abs_path.get_file(), "error")
+		_set_feedback("Could not import the selected image: " + abs_path.get_file(), "error")
 		return
 	push_undo_snapshot()
 	var tex := PetPackIO._load_safe_texture(PetPackIO.get_pet_dir(editing_pet_id).path_join(rel))
@@ -1704,7 +3023,7 @@ func _on_new_part_image_picked(abs_path: String) -> void:
 	selected_node_idx = nodes.size() - 1
 	_rebuild_rig_preserving_state()
 	_refresh_all_ui()
-	_set_feedback("Pieza añadida al rig: " + uid, "success")
+	_set_feedback("Part added to the rig: " + uid, "success")
 
 func _on_variant_image_picked(abs_path: String) -> void:
 	var nodes: Array = working_manifest.get("nodes", [])
@@ -1724,9 +3043,11 @@ func _on_variant_image_picked(abs_path: String) -> void:
 	nd["default_variant"] = _pending_variant_name
 	_rebuild_rig_preserving_state()
 	_refresh_part_inspector()
-	_set_feedback("Variante '%s' añadida." % _pending_variant_name, "success")
+	_set_feedback("Variant '%s' added." % _pending_variant_name, "success")
 
 func _add_particles_part() -> void:
+	if _read_only:
+		return
 	push_undo_snapshot()
 	var nodes: Array = working_manifest.get("nodes", [])
 	var uid := "aura_kpm_%d" % (nodes.size() + 1)
@@ -1737,23 +3058,22 @@ func _add_particles_part() -> void:
 	selected_node_idx = nodes.size() - 1
 	_rebuild_rig_preserving_state()
 	_refresh_all_ui()
-	_set_feedback("Emisor de partículas KPM añadido: " + uid, "success")
+	_set_feedback("Particle emitter KPM added: " + uid, "success")
 
 func _delete_selected_part() -> void:
+	if _read_only:
+		return
 	var nodes: Array = working_manifest.get("nodes", [])
 	if selected_node_idx < 0 or selected_node_idx >= nodes.size() or nodes.size() <= 1:
-		_set_feedback("El personaje necesita conservar al menos una pieza.", "warn")
+		_set_feedback("The character needs to retain at least one part.", "warn")
 		return
 	push_undo_snapshot()
 	var removed_id := str(nodes[selected_node_idx]["id"])
-	nodes.remove_at(selected_node_idx)
-	for nd in nodes:
-		if str(nd.get("parent_id", "")) == removed_id:
-			nd["parent_id"] = ""
+	ManifestEdits.remove_part(working_manifest,selected_node_idx)
 	selected_node_idx = maxi(0, selected_node_idx - 1)
 	_rebuild_rig_preserving_state()
 	_refresh_all_ui()
-	_set_feedback("Pieza '%s' eliminada (Ctrl+Z para deshacer)." % removed_id, "info")
+	_set_feedback("Part '%s' removed (Ctrl+Z to undo)." % removed_id, "info")
 
 # ---------------------------------------------------------------------------
 # Clips, Dope Sheet Operations & Pose Helpers
@@ -1799,12 +3119,18 @@ func _refresh_clip_inspector() -> void:
 	_updating_clip_ui = false
 
 func _on_clip_meta_edited() -> void:
-	if _updating_clip_ui:
+	if _read_only or _updating_clip_ui:
 		return
 	var clips: Dictionary = working_manifest.get("clips", {})
 	if active_clip_name.is_empty() or not clips.has(active_clip_name):
 		return
+	push_undo_snapshot()
 	var cdef: Dictionary = clips[active_clip_name]
+	if _is_3d_pet() and not is_equal_approx(clip_dur_spin.value, cdef.duration):
+		var ratio := clip_dur_spin.value / maxf(0.03, cdef.duration)
+		MotionTracks.scale_time(cdef.tracks_3d,ratio)
+		scrub_time *= ratio
+		dope_sheet.motion_selection.clear()
 	cdef["duration"] = clip_dur_spin.value
 	cdef["loop"] = clip_loop_chk.button_pressed
 	var idx := clip_interp_opt.selected
@@ -1827,45 +3153,59 @@ func _toggle_clip_playback() -> void:
 		return
 	is_playing_clip_preview = not is_playing_clip_preview
 	if is_playing_clip_preview:
-		canvas_view.is_scrubbing_mode = false
-		preview_rig.play_posture(active_clip_name, 0.0)
-		play_clip_btn.text = "⏸ Pausar"
+		if _is_3d_pet():
+			canvas_3d_view.play_from(active_clip_name, scrub_time)
+		else:
+			_set_active_stage_scrubbing_flag(false)
+			preview_rig.play_posture(active_clip_name, 0.0)
+		play_clip_btn.text = "⏸ Pause"
 	else:
-		play_clip_btn.text = "▶ Reproducir"
-		canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
+		play_clip_btn.text = "▶ Play"
+		_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
 
 func _exit_scrub_mode() -> void:
 	is_playing_clip_preview = false
-	play_clip_btn.text = "▶ Reproducir"
-	canvas_view.set_scrub_pose(active_clip_name, scrub_time, false)
+	play_clip_btn.text = "▶ Play"
+	_set_active_stage_scrub_pose(active_clip_name, scrub_time, false)
 
 func _create_new_clip() -> void:
+	if _read_only:
+		return
 	var cname := PetSchema.sanitize_slug(new_clip_edit.text)
-	if cname.is_empty():
-		_set_feedback("Escribe un nombre para el nuevo clip antes de crearlo.", "warn")
+	if working_manifest.clips.has(cname):
+		_set_feedback("A clip with that name already exists. Choose another to keep it.", "warn")
+		return
+	if new_clip_edit.text.strip_edges().is_empty():
+		_set_feedback("Enter a name for the new clip before creating it.", "warn")
 		return
 	push_undo_snapshot()
 	var clips: Dictionary = working_manifest.get("clips", {})
 	clips[cname] = PetSchema.make_default_clip(1.0, false, "cubic", ["custom"])
+	if _is_3d_pet():
+		clips[cname].source = "custom_3d"
 	new_clip_edit.text = ""
 	active_clip_name = cname
 	scrub_time = 0.0
 	_rebuild_rig_preserving_state()
 	_refresh_all_ui()
-	_set_feedback("Clip '%s' creado." % cname, "success")
+	_set_feedback("Clip '%s' created." % cname, "success")
 
 func _delete_current_clip() -> void:
+	if _read_only:
+		return
 	var clips: Dictionary = working_manifest.get("clips", {})
 	if clips.size() <= 1 or active_clip_name == "idle":
-		_set_feedback("El clip base 'idle' es obligatorio y no puede eliminarse.", "warn")
+		_set_feedback("The base clip 'idle' is required and cannot be deleted.", "warn")
 		return
 	push_undo_snapshot()
 	var removed := active_clip_name
-	clips.erase(active_clip_name)
+	var rig3 := canvas_3d_view.preview_rig
+	ManifestEdits.remove_clip(working_manifest, removed, _is_3d_pet() and (rig3.motion_library.has(removed) or rig3.imported_motions.has(removed)))
+	scrub_time = 0.0
 	active_clip_name = "idle" if clips.has("idle") else str(clips.keys()[0])
 	_rebuild_rig_preserving_state()
 	_refresh_all_ui()
-	_set_feedback("Clip '%s' eliminado (Ctrl+Z para deshacer)." % removed, "info")
+	_set_feedback("Clip '%s' deleted (Ctrl+Z to undo)." % removed, "info")
 
 func _load_node_pose_into_kf_spins() -> void:
 	var nodes: Array = working_manifest.get("nodes", [])
@@ -1880,6 +3220,10 @@ func _load_node_pose_into_kf_spins() -> void:
 	kf_var_edit.text = str(nd.get("default_variant", ""))
 
 func _sample_pose_into_kf_spins() -> void:
+	if _is_3d_pet():
+		if vrm_3d_panel != null:
+			vrm_3d_panel.sample_current_bone_and_expressions()
+		return
 	var nodes: Array = working_manifest.get("nodes", [])
 	if selected_node_idx < 0 or selected_node_idx >= nodes.size():
 		return
@@ -1893,6 +3237,25 @@ func _sample_pose_into_kf_spins() -> void:
 		kf_scl_y.set_value_no_signal(anim_n.scale.y)
 
 func _record_keyframe_for_selected_part() -> void:
+	if _read_only:
+		return
+	if _is_3d_pet():
+		var rig3 := canvas_3d_view.preview_rig if canvas_3d_view != null else null
+		if active_clip_name.is_empty() or rig3 == null or selected_node_idx < 0 or selected_node_idx >= rig3.editable_targets().size():
+			return
+		push_undo_snapshot()
+		var bname := rig3.editable_targets()[selected_node_idx]
+		var target := rig3.rigid_target(selected_node_idx)
+		var q := rig3.skeleton.get_bone_pose_rotation(selected_node_idx) if rig3.skeleton != null else target.quaternion
+		var is_hips: bool = rig3.humanoid_to_skel.get("Hips") == bname
+		var pos := rig3.skeleton.get_bone_pose_position(selected_node_idx) if is_hips else target.position
+		_write_3d_bone_keyframe(bname, scrub_time, q, pos, rig3.skeleton == null or is_hips)
+		canvas_3d_view.is_scrubbing_mode = true
+		_rebuild_rig_preserving_state()
+		_sync_json_editor_from_manifest()
+		_set_feedback("3D keyframe ◆ recorded in '%s' (t=%.2fs) → %s." % [active_clip_name, scrub_time, bname], "success")
+		return
+
 	var nodes: Array = working_manifest.get("nodes", [])
 	if active_clip_name.is_empty() or selected_node_idx < 0 or selected_node_idx >= nodes.size():
 		return
@@ -1909,7 +3272,7 @@ func _record_keyframe_for_selected_part() -> void:
 	canvas_view.is_scrubbing_mode = true
 	_rebuild_rig_preserving_state()
 	_sync_json_editor_from_manifest()
-	_set_feedback("Keyframe ◆ grabado en '%s' (t=%.2fs) → %s." % [active_clip_name, scrub_time, nid], "success")
+	_set_feedback("Keyframe ◆ recorded in '%s' (t=%.2fs) → %s." % [active_clip_name, scrub_time, nid], "success")
 
 func _write_keyframe_data(nid: String, t: float, pos: Vector2, rot: float, scl: Vector2, variant_name: String) -> void:
 	var clips: Dictionary = working_manifest.get("clips", {})
@@ -1940,8 +3303,12 @@ func _upsert_kf(ntrack: Dictionary, prop: String, t: float, val: Variant) -> voi
 
 func _move_keyframe_timestamp(nid: String, old_t: float, new_t: float) -> void:
 	var clips: Dictionary = working_manifest.get("clips", {})
-	if not clips.has(active_clip_name):
+	if _read_only or not clips.has(active_clip_name):
 		return
+	if _is_3d_pet():
+		motion_session.change_keys([{"row":nid, "t":old_t}],new_t-old_t)
+		return
+
 	var tracks: Dictionary = clips[active_clip_name].get("tracks", {})
 	if not tracks.has(nid):
 		return
@@ -1961,8 +3328,12 @@ func _move_keyframe_timestamp(nid: String, old_t: float, new_t: float) -> void:
 
 func _delete_keyframe_at_timestamp(nid: String, kt: float) -> void:
 	var clips: Dictionary = working_manifest.get("clips", {})
-	if not clips.has(active_clip_name):
+	if _read_only or not clips.has(active_clip_name):
 		return
+	if _is_3d_pet():
+		motion_session.change_keys([{"row":nid, "t":kt}],0.0,true)
+		return
+
 	var tracks: Dictionary = clips[active_clip_name].get("tracks", {})
 	if not tracks.has(nid):
 		return
@@ -1976,7 +3347,7 @@ func _delete_keyframe_at_timestamp(nid: String, kt: float) -> void:
 					arr.remove_at(i)
 	_rebuild_rig_preserving_state()
 	_sync_json_editor_from_manifest()
-	_set_feedback("Keyframe eliminado en t=%.2fs de '%s'." % [kt, nid], "info")
+	_set_feedback("Keyframe deleted at t=%.2fs in '%s'." % [kt, nid], "info")
 
 func _copy_selected_pose() -> void:
 	copied_pose = {
@@ -1985,11 +3356,11 @@ func _copy_selected_pose() -> void:
 		"scl": Vector2(kf_scl_x.value, kf_scl_y.value),
 		"var": kf_var_edit.text.strip_edges()
 	}
-	_set_feedback("Pose copiada.", "info")
+	_set_feedback("Pose copied.", "info")
 
 func _paste_pose_at_scrub() -> void:
 	if copied_pose.is_empty():
-		_set_feedback("No hay ninguna pose copiada todavía.", "warn")
+		_set_feedback("No pose has been copied yet.", "warn")
 		return
 	kf_pos_x.value = (copied_pose["pos"] as Vector2).x
 	kf_pos_y.value = (copied_pose["pos"] as Vector2).y
@@ -2007,7 +3378,7 @@ func _mirror_pose_x_at_scrub() -> void:
 func _clear_selected_part_tracks() -> void:
 	var nodes: Array = working_manifest.get("nodes", [])
 	var clips: Dictionary = working_manifest.get("clips", {})
-	if selected_node_idx < 0 or selected_node_idx >= nodes.size() or not clips.has(active_clip_name):
+	if _read_only or selected_node_idx < 0 or selected_node_idx >= nodes.size() or not clips.has(active_clip_name):
 		return
 	push_undo_snapshot()
 	var nid := str(nodes[selected_node_idx]["id"])
@@ -2015,12 +3386,12 @@ func _clear_selected_part_tracks() -> void:
 	tracks.erase(nid)
 	_rebuild_rig_preserving_state()
 	_sync_json_editor_from_manifest()
-	_set_feedback("Pista de '%s' limpiada en el clip '%s'." % [nid, active_clip_name], "info")
+	_set_feedback("Track of '%s' cleared in clip '%s'." % [nid, active_clip_name], "info")
 
 func _set_clip_impulse_for_selected_part() -> void:
 	var nodes: Array = working_manifest.get("nodes", [])
 	var clips: Dictionary = working_manifest.get("clips", {})
-	if selected_node_idx < 0 or selected_node_idx >= nodes.size() or not clips.has(active_clip_name):
+	if _read_only or selected_node_idx < 0 or selected_node_idx >= nodes.size() or not clips.has(active_clip_name):
 		return
 	push_undo_snapshot()
 	var nid := str(nodes[selected_node_idx]["id"])
@@ -2040,12 +3411,48 @@ func _set_clip_impulse_for_selected_part() -> void:
 	_rebuild_rig_preserving_state()
 	preview_rig.play_action(active_clip_name, 0)
 	_sync_json_editor_from_manifest()
-	_set_feedback("Impulso físico aplicado a '%s' en '%s'." % [nid, active_clip_name], "success")
+	_set_feedback("Physical impulse applied to '%s' in '%s'." % [nid, active_clip_name], "success")
 
 func _apply_one_click_preset(kind: String) -> void:
-	var nodes: Array = working_manifest.get("nodes", [])
 	var clips: Dictionary = working_manifest.get("clips", {})
-	if selected_node_idx < 0 or selected_node_idx >= nodes.size() or not clips.has(active_clip_name):
+	if _read_only or not clips.has(active_clip_name):
+		return
+	if _is_3d_pet():
+		var rig3 := canvas_3d_view.preview_rig if canvas_3d_view != null else null
+		if rig3 == null or selected_node_idx < 0 or selected_node_idx >= rig3.editable_targets().size():
+			return
+		var bname := rig3.editable_targets()[selected_node_idx]
+		var base_q := rig3.skeleton.get_bone_rest(selected_node_idx).basis.get_rotation_quaternion() if rig3.skeleton != null else rig3.parts.rotation_at_rest(bname)
+		var cdef3: Dictionary = clips[active_clip_name]
+		match kind:
+			"breathe":
+				cdef3["duration"] = 2.0
+				cdef3["loop"] = true
+				_write_3d_bone_keyframe(bname, 0.0, base_q, Vector3.ZERO, false)
+				_write_3d_bone_keyframe(bname, 1.0, (base_q * Quaternion.from_euler(Vector3(-0.08, 0.0, 0.0))).normalized(), Vector3.ZERO, false)
+				_write_3d_bone_keyframe(bname, 2.0, base_q, Vector3.ZERO, false)
+			"tap":
+				cdef3["duration"] = 0.16
+				cdef3["loop"] = false
+				_write_3d_bone_keyframe(bname, 0.0, base_q, Vector3.ZERO, false)
+				_write_3d_bone_keyframe(bname, 0.06, (base_q * Quaternion.from_euler(Vector3(0.45, 0.0, 0.0))).normalized(), Vector3.ZERO, false)
+				_write_3d_bone_keyframe(bname, 0.16, base_q, Vector3.ZERO, false)
+			"jump":
+				cdef3["duration"] = 0.55
+				cdef3["loop"] = false
+				_write_3d_bone_keyframe(bname, 0.0, base_q, Vector3.ZERO, false)
+				_write_3d_bone_keyframe(bname, 0.22, (base_q * Quaternion.from_euler(Vector3(-0.32, 0.18, 0.0))).normalized(), Vector3.ZERO, false)
+				_write_3d_bone_keyframe(bname, 0.55, base_q, Vector3.ZERO, false)
+		_rebuild_rig_preserving_state()
+		_refresh_clip_inspector()
+		_sync_json_editor_from_manifest()
+		is_playing_clip_preview = true
+		play_clip_btn.text = "⏸ Pause"
+		preview_rig.play_posture(active_clip_name, 0.05)
+		return
+
+	var nodes: Array = working_manifest.get("nodes", [])
+	if selected_node_idx < 0 or selected_node_idx >= nodes.size():
 		return
 	var nd: Dictionary = nodes[selected_node_idx]
 	var nid := str(nd["id"])
@@ -2083,7 +3490,7 @@ func _apply_one_click_preset(kind: String) -> void:
 	_refresh_clip_inspector()
 	_sync_json_editor_from_manifest()
 	is_playing_clip_preview = true
-	play_clip_btn.text = "⏸ Pausar"
+	play_clip_btn.text = "⏸ Pause"
 	preview_rig.play_posture(active_clip_name, 0.05)
 
 # ---------------------------------------------------------------------------
@@ -2091,85 +3498,182 @@ func _apply_one_click_preset(kind: String) -> void:
 # ---------------------------------------------------------------------------
 func _refresh_behavior_tab() -> void:
 	if triggers_zones_tab != null:
-		triggers_zones_tab.bind_data(working_manifest, preview_behavior)
+		triggers_zones_tab.bind_data({} if _read_only else working_manifest, preview_behavior)
 
 func _refresh_library_tab() -> void:
+	top_pet_opt.clear()
 	library_list.clear()
-	var pets := PetPackIO.list_installed_pets()
-	for i in range(pets.size()):
-		var pm: Dictionary = pets[i]
+	_library_names.clear()
+	var group := ""
+	for pm in PetPackIO.list_installed_pets():
+		if group != pm.origin:
+			group = pm.origin
+			var builtin := group == "builtin"
+			var title := "Built-in · Read-only" if builtin else "Custom"
+			top_pet_opt.add_separator(title)
+			var header := library_list.add_item(title, null, false)
+			library_list.set_item_custom_fg_color(header, StudioTheme.ACCENT_CYAN if builtin else StudioTheme.ACCENT_EMERALD)
+		_library_names[pm.id] = pm.name
+		var option := top_pet_opt.item_count
+		top_pet_opt.add_item(pm.name, option)
+		top_pet_opt.set_item_metadata(option, pm.id)
+		top_pet_opt.set_item_tooltip(option, pm.id)
 		var active_mark := "✦ " if str(pm["id"]) == editing_pet_id else "   "
-		library_list.add_item("%s%s  [%s] — %d piezas · %d animaciones" % [
-			active_mark, str(pm["name"]), str(pm["id"]),
-			(pm.get("nodes", []) as Array).size(),
+		var is3 := str(pm.get("rig_mode", "2d")) == "3d"
+		var tag_mode := "[3D] " if is3 else ""
+		var parts := (pm.get("nodes", []) as Array).size()
+		var count_str := "3D model" if is3 else ("1 piece" if parts == 1 else "%d pieces" % parts)
+		var i := library_list.add_item("%s%s%s  ·  %s · %d animations" % [
+			active_mark, tag_mode, str(pm["name"]),
+			count_str,
 			(pm.get("clips", {}) as Dictionary).size()
 		])
+		library_list.set_item_icon(i,_catalog.library_icon(pm.id))
 		library_list.set_item_metadata(i, str(pm["id"]))
+		library_list.set_item_tooltip(i, "%s  [%s]" % [pm.name, pm.id])
 		if str(pm["id"]) == editing_pet_id:
+			top_pet_opt.select(option)
 			library_list.select(i)
+	if group != "custom":
+		var header := library_list.add_item("Custom", null, false)
+		library_list.set_item_custom_fg_color(header, StudioTheme.ACCENT_EMERALD)
+		var hint := library_list.add_item("   Your copies, creations, and imports will appear here.", null, false)
+		library_list.set_item_custom_fg_color(hint, StudioTheme.TEXT_MUTED)
+	_update_library_actions()
+	library_list.ensure_current_is_visible()
 
 func _refresh_examples_catalog() -> void:
-	examples_list.clear()
-	var abs_ex := PetTemplatesAndImporters.ensure_example_petpacks()
-	var da := DirAccess.open(abs_ex)
-	if da == null:
-		return
-	var files: Array[String] = []
-	da.list_dir_begin()
-	var f := da.get_next()
-	while not f.is_empty():
-		if not da.current_is_dir() and f.ends_with(".petpack"):
-			files.append(f)
-		f = da.get_next()
-	da.list_dir_end()
-	files.sort()
+	_catalog.scan(PetTemplatesAndImporters.ensure_example_petpacks())
+	_show_catalog()
 
-	for i in range(files.size()):
-		var full := abs_ex.path_join(files[i])
-		var info := PetTemplatesAndImporters.inspect_petpack(full)
-		if bool(info.get("ok", false)):
-			examples_list.add_item("📦 %s  (%s) — %d piezas · %d animaciones" % [
-				str(info["name"]), files[i], int(info["node_count"]), int(info["clip_count"])
-			])
-		else:
-			examples_list.add_item(files[i])
-		examples_list.set_item_metadata(i, full)
+func _show_catalog() -> void:
+	examples_list.clear()
+	var selected := 0
+	for full in _catalog.cards:
+		var card: Dictionary = _catalog.cards[full].card
+		if not _catalog.matches(card,catalog_search.text,catalog_mode.selected):
+			continue
+		var title: String = card.name.replace(" · ","\n")
+		var idx := examples_list.add_item(title,card.preview)
+		examples_list.set_item_metadata(idx,full)
+		examples_list.set_item_tooltip(idx,"%s  ·  %s\n%s"%[card.name,card.rig_mode.to_upper(),card.description])
+		if full == _inspected_pack_path:
+			selected = idx
+	_catalog_count.text = "%d / %d"%[examples_list.item_count,_catalog.cards.size()]
+	if examples_list.item_count > 0:
+		examples_list.select(selected)
+		_inspect_package_path(str(examples_list.get_item_metadata(selected)))
+		examples_list.ensure_current_is_visible()
+	else:
+		pack_inspector_lbl.clear()
+		pack_inspector_lbl.add_text("No pets found. Clear the search field or choose All pets.")
+		_inspected_pack_path = ""
+		_install_pack_btn.disabled = true
+		_install_pack_btn.text = "Select a pet"
+	_layout_catalog()
 
 func _sync_json_editor_from_manifest() -> void:
 	if json_editor != null:
 		json_editor.text = JSON.stringify(working_manifest, "  ")
 
+func _build_workspace_6_settings(tabs: TabContainer) -> void:
+	settings_tab = StudioSettingsTab.new()
+	tabs.add_child(settings_tab)
+	var svc: StudioMcpService = null
+	if overlay_app != null and overlay_app.get("mcp_service") is StudioMcpService:
+		svc = overlay_app.get("mcp_service") as StudioMcpService
+		if not svc.status_changed.is_connected(_on_mcp_service_status_changed):
+			svc.status_changed.connect(_on_mcp_service_status_changed)
+	settings_tab.bind_context(overlay_app, svc)
+	settings_tab.feedback_requested.connect(_set_feedback)
+
+func _on_mcp_service_status_changed(_is_on: bool, _sock: String) -> void:
+	_refresh_mcp_footer_badge()
+
+func _refresh_mcp_footer_badge() -> void:
+	if _mcp_footer_btn == null:
+		return
+	var is_on := false
+	if overlay_app != null and overlay_app.get("mcp_service") is StudioMcpService:
+		var svc: StudioMcpService = overlay_app.get("mcp_service") as StudioMcpService
+		is_on = svc.enabled
+	if is_on:
+		_mcp_footer_btn.text = "🟢 MCP: ON"
+		_mcp_footer_btn.add_theme_stylebox_override("normal", StudioTheme.make_box(Color(0.04, 0.22, 0.16, 0.75), StudioTheme.ACCENT_EMERALD, 5, 1, Vector2(8, 2)))
+		_mcp_footer_btn.add_theme_stylebox_override("hover", StudioTheme.make_box(Color(0.06, 0.30, 0.22, 0.90), Color("#6ee7b7"), 5, 1, Vector2(8, 2)))
+		_mcp_footer_btn.add_theme_color_override("font_color", Color("#a7f3d0"))
+	else:
+		_mcp_footer_btn.text = "⚪ MCP: OFF"
+		_mcp_footer_btn.add_theme_stylebox_override("normal", StudioTheme.make_box(StudioTheme.BG_INPUT, StudioTheme.BORDER_SUBTLE, 5, 1, Vector2(8, 2)))
+		_mcp_footer_btn.add_theme_stylebox_override("hover", StudioTheme.make_box(StudioTheme.BG_HOVER, StudioTheme.ACCENT_CYAN, 5, 1, Vector2(8, 2)))
+		_mcp_footer_btn.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
+
 func _apply_json_editor_to_manifest() -> void:
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		return
 	var parsed = JSON.parse_string(json_editor.text)
 	if not (parsed is Dictionary):
-		_set_feedback("Error de sintaxis JSON: revisa que todas las llaves, comillas y comas estén balanceadas.", "error")
+		_set_feedback("JSON syntax error: check that all braces, quotes, and commas are balanced.", "error")
+		return
+	var problem := PetPackIO.ManifestAudit.check(parsed, working_models_3d if parsed.get("rig_mode") == "3d" else working_textures)
+	if not problem.is_empty():
+		_set_feedback(problem, "error")
 		return
 	push_undo_snapshot()
 	working_manifest = PetSchema.validate_and_sanitize_manifest(parsed)
 	working_manifest["id"] = editing_pet_id
 	_rebuild_rig_preserving_state()
 	_refresh_all_ui()
-	_set_feedback("Manifiesto JSON validado y aplicado en vivo al personaje.", "success")
+	_set_feedback("Validated JSON manifest applied live to the character.", "success")
 
 func open_pets_directory(specific_pet_id: String = "", dry_run: bool = false) -> Dictionary:
 	var res := PetPackIO.open_pets_folder(specific_pet_id, dry_run)
 	if bool(res.get("ok", false)):
-		_set_feedback("Carpeta de mascotas abierta: " + str(res.get("path", "")), "info")
+		_set_feedback("Pet folder opened: " + str(res.get("path", "")), "info")
 	else:
-		_set_feedback("No se pudo lanzar el gestor de archivos. Ruta: " + str(res.get("path", "")), "warn")
+		_set_feedback("Could not launch the file manager. Path: " + str(res.get("path", "")), "warn")
 	return res
 
-func _save_and_apply_to_overlay() -> void:
+func _save_pixel_drafts() -> bool:
+	if frame_pixel_editor == null or frame_pixel_editor.drafts.count(editing_pet_id) == 0:
+		return true
+	if frame_pixel_editor.pet_id != editing_pet_id:
+		frame_pixel_editor.bind_pet_context(editing_pet_id, working_manifest, working_textures, selected_node_idx)
+	if not frame_pixel_editor.save_pending_frames():
+		return false
+	_rebuild_rig_preserving_state()
+	return true
+
+func _save_and_apply_to_overlay() -> bool:
+	if not _save_working_pet():
+		return false
+	if overlay_app != null and not overlay_app.load_and_activate_pet(editing_pet_id):
+		_set_feedback("Manifest saved, but unable to activate the pet.", "error")
+		return false
+	_set_feedback("Saved to disk and updated live in the overlay: %s" % str(working_manifest["name"]), "success")
+	return true
+
+func _save_working_pet() -> bool:
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		return false
+	var problem := PetPackIO.ManifestAudit.check(working_manifest, working_models_3d if _is_3d_pet() else working_textures)
+	if not problem.is_empty():
+		_set_feedback(problem, "error")
+		return false
+	if not _save_pixel_drafts():
+		return false
 	var err := PetPackIO.save_pet_manifest(editing_pet_id, working_manifest)
 	if err == OK:
 		_mark_dirty(false)
-		if overlay_app != null:
-			overlay_app.load_and_activate_pet(editing_pet_id)
-		_refresh_top_pet_switcher()
 		_refresh_library_tab()
-		_set_feedback("Guardado en disco y actualizado en vivo en el overlay: %s" % str(working_manifest["name"]), "success")
+		return true
+	elif err == ERR_FILE_MISSING_DEPENDENCIES:
+		_set_feedback("Missing model or animation on disk. Retrieve the file before saving.", "error")
 	else:
-		_set_feedback("No se pudo guardar manifest.json en disco (código %d)." % err, "error")
+		_set_feedback("Could not save manifest.json to disk (code %d)." % err, "error")
+	return false
 
 func _set_feedback(msg: String, level: String = "info") -> void:
 	if feedback_lbl == null:
@@ -2199,7 +3703,7 @@ func _set_feedback(msg: String, level: String = "info") -> void:
 
 func _fill_clip_opt(opt: OptionButton, clips: Array[String], target: String) -> void:
 	opt.clear()
-	opt.add_item("(ninguno)", 0)
+	opt.add_item("(none)", 0)
 	opt.set_item_metadata(0, "")
 	var sel := 0
 	for i in range(clips.size()):

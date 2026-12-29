@@ -1,6 +1,11 @@
 class_name SpringDamper2D
 extends RefCounted
 
+# Stable across the full inspector range (k <= 1200, c <= 100), including
+# the low-power 8–30 FPS profiles. Bound catch-up after suspending a laptop.
+const MAX_STEP_SEC := 1.0 / 120.0
+const MAX_CATCH_UP_SEC := 0.20
+
 var enabled := true
 var stiffness := 220.0
 var damping := 16.0
@@ -20,6 +25,7 @@ var rot_offset_deg := 0.0
 var rot_vel_deg := 0.0
 
 var _wave_time := 0.0
+var _drag_target := Vector2.ZERO
 
 func configure(cfg: Dictionary, kpm_cfg: Dictionary = {}) -> void:
 	enabled = bool(cfg.get("enabled", true))
@@ -44,9 +50,10 @@ func add_impulse(d_pos: Vector2, d_scale: Vector2, d_rot_deg: float) -> void:
 func apply_drag_velocity(window_vel: Vector2) -> void:
 	if not enabled or drag_inertia <= 0.001:
 		return
-	# Lag behind window drag motion and sway slightly
-	pos_vel -= window_vel * drag_inertia * 0.45
-	rot_vel_deg -= clampf(window_vel.x * drag_inertia * 0.14, -180.0, 180.0)
+	# Window velocity is sampled every frame. Drive a bounded displacement
+	# instead of accumulating an impulse for every sample. Child springs
+	# (a lantern hanging from a branch) can otherwise leave the canvas.
+	_drag_target = -window_vel.limit_length(840.0) * (0.021 * drag_inertia)
 
 func step(delta: float, typing_intensity: float) -> Dictionary:
 	if not enabled:
@@ -56,22 +63,20 @@ func step(delta: float, typing_intensity: float) -> Dictionary:
 			"rot_deg": 0.0
 		}
 
-	var dt := minf(delta, 0.05)
-	var freq_scale := 1.0 + typing_intensity * kpm_float_speed_mul
-	_wave_time += dt * freq_scale
-
-	# Symplectic Euler integration for stable spring-damper response
-	var pos_acc := -stiffness * pos_offset - damping * pos_vel
-	pos_vel += pos_acc * dt
-	pos_offset += pos_vel * dt
-
-	var scale_acc := -stiffness * scale_offset - damping * scale_vel
-	scale_vel += scale_acc * dt
-	scale_offset += scale_vel * dt
-
-	var rot_acc := -stiffness * rot_offset_deg - damping * rot_vel_deg
-	rot_vel_deg += rot_acc * dt
-	rot_offset_deg += rot_vel_deg * dt
+	var elapsed := clampf(delta, 0.0, MAX_CATCH_UP_SEC)
+	_wave_time += elapsed * (1.0 + typing_intensity * kpm_float_speed_mul)
+	var steps := maxi(1, ceili(elapsed / MAX_STEP_SEC))
+	var dt := elapsed / steps
+	for i in steps:
+		pos_vel -= (stiffness * (pos_offset - _drag_target) + damping * pos_vel) * dt
+		pos_offset += pos_vel * dt
+		scale_vel -= (stiffness * scale_offset + damping * scale_vel) * dt
+		scale_offset += scale_vel * dt
+		var sway := clampf(_drag_target.x * .65, -16.0, 16.0)
+		rot_vel_deg -= (stiffness * (rot_offset_deg - sway) + damping * rot_vel_deg) * dt
+		rot_offset_deg += rot_vel_deg * dt
+	if not _drag_target.is_zero_approx():
+		_drag_target *= exp(-24.0 * elapsed)
 
 	var wave_y := 0.0
 	if float_amp > 0.01:

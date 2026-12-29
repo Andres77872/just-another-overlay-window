@@ -13,20 +13,38 @@ const MAX_ROWS := 128
 const ALPHA_OCCUPANCY_THRESHOLD := 0.03
 
 const QUICK_TRIGGER_KINDS: Array[String] = [
-	"postura_base_idle",
-	"al_pulsar_tecla",
-	"racha_kpm",
-	"inactivo_seg",
-	"cada_n_teclas",
-	"cada_n_clicks",
-	"click_global_izq",
-	"click_global_der",
-	"click_sobre_mascota",
-	"click_zona_hitbox",
-	"periodico_seg",
-	"solo_encadenada_o_manual",
-	"(ignorar_fila)"
+	"base_idle_posture",
+	"on_key_press",
+	"typing_streak_kpm",
+	"idle_seconds",
+	"every_n_keys",
+	"every_n_clicks",
+	"global_left_click",
+	"global_right_click",
+	"pet_click",
+	"hitbox_click",
+	"periodic_seconds",
+	"chained_or_manual_only",
+	"(skip_row)"
 ]
+
+# Older row mappings used these values in the editor and MCP. Normalize
+# them at import so all new mappings and schema responses use English.
+const LEGACY_TRIGGER_KINDS := {
+	"postura_base_idle": "base_idle_posture",
+	"al_pulsar_tecla": "on_key_press",
+	"racha_kpm": "typing_streak_kpm",
+	"inactivo_seg": "idle_seconds",
+	"cada_n_teclas": "every_n_keys",
+	"cada_n_clicks": "every_n_clicks",
+	"click_global_izq": "global_left_click",
+	"click_global_der": "global_right_click",
+	"click_sobre_mascota": "pet_click",
+	"click_zona_hitbox": "hitbox_click",
+	"periodico_seg": "periodic_seconds",
+	"solo_encadenada_o_manual": "chained_or_manual_only",
+	"(ignorar_fila)": "(skip_row)",
+}
 
 # Legacy alias preserved for backward-compatible UI helpers
 const STANDARD_ROW_ROLES: Array[String] = [
@@ -40,7 +58,7 @@ const STANDARD_ROW_ROLES: Array[String] = [
 	"click_right",
 	"blink",
 	"celebrate",
-	"(ignorar_fila)"
+	"(skip_row)"
 ]
 
 # ---------------------------------------------------------------------------
@@ -49,29 +67,29 @@ const STANDARD_ROW_ROLES: Array[String] = [
 static func validate_grid(img: Image, cols: int, rows: int, margin: Vector2i = Vector2i.ZERO, spacing: Vector2i = Vector2i.ZERO, required_cell_size: Vector2i = Vector2i.ZERO) -> Dictionary:
 	var errors: Array[String] = []
 	if img == null or img.is_empty():
-		return {"ok": false, "errors": ["No hay ninguna imagen cargada."], "suggestions": []}
+		return {"ok": false, "errors": ["No image is loaded."], "suggestions": []}
 
 	var w := img.get_width()
 	var h := img.get_height()
 
 	if w < MIN_SHEET_PX or h < MIN_SHEET_PX:
-		errors.append("Imagen demasiado pequeña (%dx%d px). Mínimo: %dx%d px." % [w, h, MIN_SHEET_PX, MIN_SHEET_PX])
+		errors.append("Image too small (%dx%d px). Minimum: %dx%d px." % [w, h, MIN_SHEET_PX, MIN_SHEET_PX])
 	if w > MAX_SHEET_PX or h > MAX_SHEET_PX:
-		errors.append("Imagen supera el máximo (%dx%d px > %dx%d px)." % [w, h, MAX_SHEET_PX, MAX_SHEET_PX])
+		errors.append("Image exceeds maximum (%dx%d px > %dx%d px)." % [w, h, MAX_SHEET_PX, MAX_SHEET_PX])
 
 	if cols < MIN_COLS or cols > MAX_COLS:
-		errors.append("Frames X / Columnas (%d) fuera de rango [%d..%d]." % [cols, MIN_COLS, MAX_COLS])
+		errors.append("Frames X / Columns (%d) out of range [%d..%d]." % [cols, MIN_COLS, MAX_COLS])
 	if rows < MIN_ROWS or rows > MAX_ROWS:
-		errors.append("Animaciones Y / Filas (%d) fuera de rango [%d..%d]." % [rows, MIN_ROWS, MAX_ROWS])
+		errors.append("Animations Y / Rows (%d) out of range [%d..%d]." % [rows, MIN_ROWS, MAX_ROWS])
 
 	if margin.x < 0 or margin.y < 0 or spacing.x < 0 or spacing.y < 0:
-		errors.append("Márgenes y espaciados no pueden ser negativos.")
+		errors.append("Margins and spacing cannot be negative.")
 
 	var inner_w := w - (margin.x * 2) - (spacing.x * maxi(0, cols - 1))
 	var inner_h := h - (margin.y * 2) - (spacing.y * maxi(0, rows - 1))
 
 	if inner_w <= 0 or inner_h <= 0:
-		errors.append("El margen/espaciado supera las dimensiones de la imagen.")
+		errors.append("Margin/spacing exceeds image dimensions.")
 		return {
 			"ok": false,
 			"errors": errors,
@@ -80,22 +98,22 @@ static func validate_grid(img: Image, cols: int, rows: int, margin: Vector2i = V
 		}
 
 	if cols >= 1 and (inner_w % cols) != 0:
-		errors.append("Ancho útil %d px no es divisible entre %d columnas (sobran %d px)." % [inner_w, cols, inner_w % cols])
+		errors.append("Usable width %d px is not divisible by %d columns (remainder %d px)." % [inner_w, cols, inner_w % cols])
 	if rows >= 1 and (inner_h % rows) != 0:
-		errors.append("Alto útil %d px no es divisible entre %d filas (sobran %d px)." % [inner_h, rows, inner_h % rows])
+		errors.append("Usable height %d px is not divisible by %d rows (remainder %d px)." % [inner_h, rows, inner_h % rows])
 
 	var cell_w := inner_w / maxi(1, cols)
 	var cell_h := inner_h / maxi(1, rows)
 
 	if errors.is_empty():
 		if cell_w < MIN_CELL_PX or cell_h < MIN_CELL_PX:
-			errors.append("Celda resultante (%dx%d px) menor al mínimo permitido de %dx%d px." % [cell_w, cell_h, MIN_CELL_PX, MIN_CELL_PX])
+			errors.append("Resulting cell size (%dx%d px) is smaller than the minimum allowed %dx%d px." % [cell_w, cell_h, MIN_CELL_PX, MIN_CELL_PX])
 		if cell_w > MAX_CELL_PX or cell_h > MAX_CELL_PX:
-			errors.append("Celda resultante (%dx%d px) mayor al máximo permitido de %dx%d px." % [cell_w, cell_h, MAX_CELL_PX, MAX_CELL_PX])
+			errors.append("Resulting cell size (%dx%d px) exceeds the maximum allowed %dx%d px." % [cell_w, cell_h, MAX_CELL_PX, MAX_CELL_PX])
 		if required_cell_size.x > 0 and required_cell_size.y > 0:
 			if cell_w != required_cell_size.x or cell_h != required_cell_size.y:
 				errors.append(
-					"Incompatibilidad Multi-Grid: este grid produce celdas de %dx%d px, pero el tamaño de celda compartido del proyecto es %dx%d px." % [
+					"Multi-Grid incompatibility: this grid produces cells of %dx%d px, but the shared cell size of the project is %dx%d px." % [
 						cell_w, cell_h, required_cell_size.x, required_cell_size.y
 					]
 				)
@@ -135,7 +153,7 @@ static func validate_grid(img: Image, cols: int, rows: int, margin: Vector2i = V
 	if total_occupied == 0:
 		return {
 			"ok": false,
-			"errors": ["La imagen cumple las dimensiones pero es 100% transparente (0 celdas con arte)."],
+			"errors": ["Image meets dimensions but is 100% transparent (0 cells with art)."],
 			"sheet_size": Vector2i(w, h),
 			"cell_size": Vector2i(cell_w, cell_h),
 			"suggestions": []
@@ -173,7 +191,7 @@ static func deduce_cols_rows_for_cell_size(w: int, h: int, cell_size: Vector2i, 
 ## Validate an array of multiple grid sheets ensuring ALL share the exact same dynamic cell_size
 static func validate_multi_grids(sheets_entries: Array, shared_cell_size: Vector2i = Vector2i.ZERO) -> Dictionary:
 	if sheets_entries.is_empty():
-		return {"ok": false, "errors": ["Debes añadir al menos 1 hoja Grid."]}
+		return {"ok": false, "errors": ["You must add at least 1 grid sheet."]}
 
 	var locked_cell := shared_cell_size
 	var sheet_results: Array[Dictionary] = []
@@ -276,13 +294,13 @@ static func build_pet_from_asset_grid(pet_id: String, pet_name: String, sheet_im
 static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_entries: Array, enforced_cell_size: Vector2i = Vector2i.ZERO, convert_immediately_to_native: bool = false) -> Dictionary:
 	var check := validate_multi_grids(sheets_entries, enforced_cell_size)
 	if not bool(check.get("ok", false)):
-		return {"ok": false, "errors": check.get("errors", ["Error de validación Multi-Grid."])}
+		return {"ok": false, "errors": check.get("errors", ["Multi-Grid validation error."])}
 
 	var cell_sz: Vector2i = check["cell_size"]
 	var cell_w := cell_sz.x
 	var cell_h := cell_sz.y
 
-	var clean_id := PetSchema.sanitize_slug(pet_id)
+	var clean_id := PetPackIO.available_pet_id(pet_id)
 	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(clean_id))
 	var sdir := pdir.path_join("sprites")
 	DirAccess.make_dir_recursive_absolute(sdir)
@@ -314,7 +332,11 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 			var rmap: Dictionary = row_mappings[r] if (r < row_mappings.size() and row_mappings[r] is Dictionary) else {}
 			# Support both legacy "role" and new custom "clip_name" + "trigger_kind"
 			var legacy_role := str(rmap.get("role", ""))
-			if legacy_role == "(ignorar_fila)" or str(rmap.get("trigger_kind", "")) == "(ignorar_fila)":
+			if legacy_role in ["(skip_row)", "(ignorar_fila)"]:
+				continue
+			var kind := str(rmap.get("trigger_kind", _infer_trigger_kind_from_legacy_role(legacy_role)))
+			var tkind: String = LEGACY_TRIGGER_KINDS.get(kind, kind)
+			if tkind == "(skip_row)":
 				continue
 
 			var raw_cname := str(rmap.get("clip_name", legacy_role if not legacy_role.is_empty() else ("anim_%02d_%02d" % [s_idx + 1, r + 1])))
@@ -388,13 +410,14 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 			}
 			clips[cname] = cdef
 
-			var tkind := str(rmap.get("trigger_kind", _infer_trigger_kind_from_legacy_role(legacy_role)))
 			var tparam := float(rmap.get("trigger_value", _default_param_for_kind(tkind)))
-			var tzone := PetSchema.sanitize_slug(str(rmap.get("trigger_zone", "cabeza")))
+			var tzone := PetSchema.sanitize_slug(str(rmap.get("trigger_zone", "head")))
+			if LEGACY_TRIGGER_KINDS.has(kind):
+				tzone = {"cabeza": "head", "cuerpo": "body"}.get(tzone, tzone)
 
-			if tkind == "postura_base_idle" and base_idle_clip.is_empty():
+			if tkind == "base_idle_posture" and base_idle_clip.is_empty():
 				base_idle_clip = cname
-			elif tkind == "al_pulsar_tecla":
+			elif tkind == "on_key_press":
 				key_press_pool.append(cname)
 			else:
 				var built_tr := _build_trigger_for_row(cname, tkind, tparam, tzone, triggers.size())
@@ -427,7 +450,7 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 		})
 
 	if variants.is_empty():
-		return {"ok": false, "errors": ["Debes definir al menos 1 fila de animación activa."]}
+		return {"ok": false, "errors": ["You must define at least 1 active animation row."]}
 
 	if not preview_saved:
 		var img0: Image = sheets_entries[0]["image"]
@@ -438,27 +461,26 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 
 	# Insert Base Idle Posture Trigger at priority 0
 	triggers.push_front(PetSchema.make_default_trigger(
-		"posture_base_idle", "Postura Base (%s)" % base_idle_clip,
+		"posture_base_idle", "Base pose (%s)" % base_idle_clip,
 		{"type": "state_poll"},
 		{"type": "always"},
 		[base_idle_clip], "posture", 0
 	))
 
-	# Insert pooled alternating key press trigger if any rows chose al_pulsar_tecla
+	# Insert pooled alternating key press trigger if any rows chose on_key_press
 	if not key_press_pool.is_empty():
 		var kt := PetSchema.make_default_trigger(
-			"on_global_key_pool", "Al Pulsar Tecla (Alterna %d clips)" % key_press_pool.size(),
+			"on_global_key_pool", "Press Key (toggle %d clips)" % key_press_pool.size(),
 			{"type": "global_key_press"},
 			{"type": "always"},
 			key_press_pool, "action_auto", 30
 		)
-		kt["cooldown_sec"] = 0.018
 		triggers.append(kt)
 
 	var auto_scale := clampf(160.0 / float(maxi(cell_w, cell_h)), 0.4, 3.0)
 	var m := PetSchema.make_empty_manifest(clean_id, pet_name)
 	m["author"] = "Multi-Grid Studio v2"
-	m["description"] = "Mascota Multi-Grid (%d hojas · celda %dx%d px · %d animaciones custom)." % [
+	m["description"] = "Multi-Grid Pet (%d sheets · cell %dx%d px · %d custom animations)." % [
 		grid_spec_sheets.size(), cell_w, cell_h, clips.size()
 	]
 	m["root_offset"] = [160.0, 184.0]
@@ -486,8 +508,8 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 	var hw := float(cell_w) * 0.45
 	var hh := float(cell_h) * 0.45
 	m["hitboxes"] = [
-		PetSchema.make_default_hitbox("cabeza", [-hw, -hh, hw * 2.0, hh]),
-		PetSchema.make_default_hitbox("cuerpo", [-hw, 0.0, hw * 2.0, hh])
+		PetSchema.make_default_hitbox("head", [-hw, -hh, hw * 2.0, hh]),
+		PetSchema.make_default_hitbox("body", [-hw, 0.0, hw * 2.0, hh])
 	]
 
 	m["clips"] = clips
@@ -501,7 +523,8 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 		"sheet_count": grid_spec_sheets.size()
 	}
 
-	PetPackIO.save_pet_manifest(clean_id, m)
+	if PetPackIO.save_pet_manifest(clean_id, m) != OK:
+		return {"ok": false, "error": "Failed to save Multi-Grid pet."}
 
 	if convert_immediately_to_native:
 		return convert_pet_strips_to_native_frames(clean_id)
@@ -516,89 +539,89 @@ static func build_pet_from_multi_grids(pet_id: String, pet_name: String, sheets_
 
 static func _infer_trigger_kind_from_legacy_role(role: String) -> String:
 	match role:
-		"idle": return "postura_base_idle"
-		"typing_flow": return "racha_kpm"
-		"tap_left", "tap_right": return "al_pulsar_tecla"
-		"idle_bored", "idle_sleep": return "inactivo_seg"
-		"click_left": return "click_global_izq"
-		"click_right": return "click_global_der"
-		"blink": return "periodico_seg"
-		"celebrate": return "cada_n_teclas"
-		"": return "solo_encadenada_o_manual"
-	return "solo_encadenada_o_manual"
+		"idle": return "base_idle_posture"
+		"typing_flow": return "typing_streak_kpm"
+		"tap_left", "tap_right": return "on_key_press"
+		"idle_bored", "idle_sleep": return "idle_seconds"
+		"click_left": return "global_left_click"
+		"click_right": return "global_right_click"
+		"blink": return "periodic_seconds"
+		"celebrate": return "every_n_keys"
+		"": return "chained_or_manual_only"
+	return "chained_or_manual_only"
 
 static func _default_param_for_kind(tkind: String) -> float:
 	match tkind:
-		"racha_kpm": return 70.0
-		"inactivo_seg": return 30.0
-		"cada_n_teclas": return 100.0
-		"cada_n_clicks": return 50.0
-		"periodico_seg": return 4.5
+		"typing_streak_kpm": return 70.0
+		"idle_seconds": return 30.0
+		"every_n_keys": return 100.0
+		"every_n_clicks": return 50.0
+		"periodic_seconds": return 4.5
 	return 0.0
 
 static func _build_trigger_for_row(cname: String, tkind: String, val: float, zone_id: String, idx: int) -> Dictionary:
 	match tkind:
-		"racha_kpm":
+		"typing_streak_kpm":
 			var k := maxf(10.0, val if val > 0.0 else 70.0)
 			return PetSchema.make_default_trigger(
-				"flow_%s" % cname, "Racha KPM >= %d → %s" % [int(k), cname],
+				"flow_%s" % cname, "KPM streak >= %d → %s" % [int(k), cname],
 				{"type": "state_poll"},
 				{"type": "kpm", "cmp": ">=", "value": k, "hold_exit_sec": 1.4},
 				[cname], "posture", 40
 			)
-		"inactivo_seg":
+		"idle_seconds":
 			var s := maxf(3.0, val if val > 0.0 else 30.0)
 			var tr := PetSchema.make_default_trigger(
-				"idle_%ds_%s" % [int(s), cname], "Inactivo >= %ds → %s" % [int(s), cname],
+				"idle_%ds_%s" % [int(s), cname], "Inactive >= %ds → %s" % [int(s), cname],
 				{"type": "state_poll"},
 				{"type": "idle_time", "cmp": ">=", "value": s},
 				[cname], "posture", 15 + mini(30, int(s / 10.0))
 			)
 			tr["play"]["target_fps"] = 12 if s >= 90.0 else 24
 			return tr
-		"cada_n_teclas":
+		"every_n_keys":
 			var nk := maxi(1, int(val if val > 0.0 else 100.0))
 			return PetSchema.make_default_trigger(
-				"keys_%d_%s" % [nk, cname], "Cada %d teclas → %s" % [nk, cname],
+				"keys_%d_%s" % [nk, cname], "Every %d keys → %s" % [nk, cname],
 				{"type": "counter_every_n", "metric": "keys_today", "every_n": nk},
 				{"type": "always"}, [cname], "action_auto", 50
 			)
-		"cada_n_clicks":
+		"every_n_clicks":
 			var nc := maxi(1, int(val if val > 0.0 else 50.0))
 			return PetSchema.make_default_trigger(
-				"clicks_%d_%s" % [nc, cname], "Cada %d clics → %s" % [nc, cname],
+				"clicks_%d_%s" % [nc, cname], "Every %d clicks → %s" % [nc, cname],
 				{"type": "counter_every_n", "metric": "clicks_today", "every_n": nc},
 				{"type": "always"}, [cname], "action_auto", 50
 			)
-		"click_global_izq":
+		"global_left_click":
 			return PetSchema.make_default_trigger(
-				"gclick_l_%s" % cname, "Clic Global Izq → %s" % cname,
+				"gclick_l_%s" % cname, "Global Left Click → %s" % cname,
 				{"type": "global_mouse_click", "button": "left"},
 				{"type": "always"}, [cname], "action_auto", 25
 			)
-		"click_global_der":
+		"global_right_click":
 			return PetSchema.make_default_trigger(
-				"gclick_r_%s" % cname, "Clic Global Der → %s" % cname,
+				"gclick_r_%s" % cname, "Global Right Click → %s" % cname,
 				{"type": "global_mouse_click", "button": "right"},
 				{"type": "always"}, [cname], "action_auto", 25
 			)
-		"click_sobre_mascota":
+		"pet_click":
 			return PetSchema.make_default_trigger(
-				"pet_click_%s" % cname, "Clic Sobre Mascota → %s" % cname,
+				"pet_click_%s" % cname, "Click on Pet → %s" % cname,
 				{"type": "pet_click", "button": "left"},
 				{"type": "always"}, [cname], "action_auto", 45
 			)
-		"click_zona_hitbox":
-			var z := zone_id if not zone_id.is_empty() else "cabeza"
+		"hitbox_click":
+			var z := zone_id if not zone_id.is_empty() else "head"
 			return PetSchema.make_default_trigger(
-				"zone_%s_%s" % [z, cname], "Clic en Zona '%s' → %s" % [z, cname],
+				"zone_%s_%s" % [z, cname], "Click in Area '%s' → %s" % [z, cname],
 				{"type": "hitbox_click", "zone_id": z, "button": "left"},
 				{"type": "always"}, [cname], "action_auto", 55
 			)
-		"periodico_seg":
+		"periodic_seconds":
 			var ps := maxf(1.0, val if val > 0.0 else 4.5)
 			return PetSchema.make_default_trigger(
-				"per_%d_%s" % [idx, cname], "Cada %.1fs → %s" % [ps, cname],
+				"per_%d_%s" % [idx, cname], "Every %.1fs → %s" % [ps, cname],
 				{"type": "periodic_timer", "every_sec": ps, "jitter_sec": minf(2.0, ps * 0.35)},
 				{"type": "idle_time", "cmp": "<", "value": 90.0},
 				[cname], "action_auto", 15
@@ -609,127 +632,123 @@ static func _build_trigger_for_row(cname: String, tkind: String, val: float, zon
 # 3. Convert Strips -> Native Individual PNG Frames + Dope Sheet Keyframes
 # ---------------------------------------------------------------------------
 static func convert_pet_strips_to_native_frames(pet_id: String) -> Dictionary:
+	if PetPackIO.is_builtin_pet(pet_id):
+		return {"ok": false, "error": PetPackIO.BUILTIN_READ_ONLY}
 	var loaded := PetPackIO.load_pet(pet_id)
 	if loaded.is_empty():
-		return {"ok": false, "error": "No se pudo cargar la mascota: " + pet_id}
-
-	var m: Dictionary = loaded["manifest"]
+		return {"ok": false, "error": "Failed to load pet: " + pet_id}
+	var m: Dictionary = loaded.manifest
+	var problem := PetPackIO.ManifestAudit.check(m, loaded.textures)
+	if not problem.is_empty():
+		return {"ok": false, "error": problem}
 	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pet_id))
-	var frames_dir := pdir.path_join("sprites/frames")
-	DirAccess.make_dir_recursive_absolute(frames_dir)
+	if DirAccess.make_dir_recursive_absolute(pdir.path_join("sprites/frames")) != OK:
+		return {"ok": false, "error": "Failed to create frame folder."}
 
-	var nodes: Array = m.get("nodes", [])
-	var clips: Dictionary = m.get("clips", {})
-	var unpacked_frames_count := 0
-	var unpacked_variants_map := {}
-
-	for nd in nodes:
-		var nid := str(nd["id"])
-		var vars: Dictionary = nd.get("variants", {})
-		var new_vars := {}
-		var node_vmap := {}
-
-		for vk in vars.keys():
-			var vinfo: Dictionary = vars[vk]
-			var hf := maxi(1, int(vinfo.get("hframes", 1)))
-			var vf := maxi(1, int(vinfo.get("vframes", 1)))
-			var total_f := hf * vf
-			var rel_file := str(vinfo.get("file", ""))
-			var abs_file := pdir.path_join(rel_file)
-
-			if total_f <= 1 or not FileAccess.file_exists(abs_file):
-				new_vars[vk] = vinfo
+	var sources := {}
+	var created := 0
+	var dynamic := 0
+	for node in m.nodes:
+		var expanded := {}
+		var variants: Dictionary = node.variants
+		for key in variants.keys():
+			var info: Dictionary = variants[key]
+			if info.hframes * info.vframes <= 1:
 				continue
-
-			var strip_img := Image.load_from_file(abs_file)
-			if strip_img == null or strip_img.is_empty():
-				new_vars[vk] = vinfo
+			# Cursor and KPM poses are selected at runtime, never by the clock.
+			if info.get("driver", "time") != "time":
+				dynamic += 1
 				continue
+			if not sources.has(info.file):
+				sources[info.file] = loaded.textures[info.file].get_image()
+			var img: Image = sources[info.file]
+			var frames := []
+			var cells := {}
+			for step in PetSchema.SpriteSequence.count(info):
+				var index := PetSchema.SpriteSequence.index(info, step)
+				if not cells.has(index):
+					var stem := "%s_f%02d" % [PetSchema.sanitize_slug(key),step]
+					var name := stem
+					var suffix := 1
+					var rel := "sprites/frames/%s_%s.png" % [node.id,name]
+					while variants.has(name) or FileAccess.file_exists(pdir.path_join(rel)):
+						suffix += 1
+						name = "%s_%d" % [stem,suffix]
+						rel = "sprites/frames/%s_%s.png" % [node.id,name]
+					var rect := PetSchema.SpriteSequence.region(info, img.get_size(), step)
+					var bytes := img.get_region(rect).save_png_to_buffer()
+					if bytes.is_empty() or PetPackIO.save_bytes(pdir.path_join(rel),bytes) != OK:
+						return {"ok":false,"error":"Failed to write " + rel}
+					cells[index] = name
+					variants[name] = {"file":rel,"hframes":1,"vframes":1,"fps":info.fps,"loop":false}
+					created += 1
+				frames.append(cells[index])
+			expanded[key] = {"names":frames,"info":info}
+			variants.erase(key)
 
-			var fw := maxi(1, strip_img.get_width() / hf)
-			var fh := maxi(1, strip_img.get_height() / vf)
-			var fps := maxf(0.5, float(vinfo.get("fps", 10.0)))
-			var is_loop := bool(vinfo.get("loop", true))
-			var frame_names: Array[String] = []
-
-			for fy in range(vf):
-				for fx in range(hf):
-					var f_idx := fy * hf + fx
-					var frame_vname := "%s_f%02d" % [PetSchema.sanitize_slug(str(vk)), f_idx]
-					var frame_rel := "sprites/frames/%s_%s.png" % [nid, frame_vname]
-					var cell_img := strip_img.get_region(Rect2i(fx * fw, fy * fh, fw, fh))
-					cell_img.save_png(pdir.path_join(frame_rel))
-
-					new_vars[frame_vname] = {
-						"file": frame_rel,
-						"hframes": 1,
-						"vframes": 1,
-						"fps": fps,
-						"loop": false
-					}
-					frame_names.append(frame_vname)
-					unpacked_frames_count += 1
-
-			if not frame_names.is_empty():
-				node_vmap[str(vk)] = {"frames": frame_names, "fps": fps, "loop": is_loop}
-				if str(nd.get("default_variant", "")) == str(vk):
-					nd["default_variant"] = frame_names[0]
-
-		nd["variants"] = new_vars
-		if not node_vmap.is_empty():
-			unpacked_variants_map[nid] = node_vmap
-
-	for cname in clips.keys():
-		var cdef: Dictionary = clips[cname]
-		var tracks: Dictionary = cdef.get("tracks", {})
-		for nid in tracks.keys():
-			if not unpacked_variants_map.has(nid):
-				continue
-			var ntrack: Dictionary = tracks[nid]
-			if not (ntrack.get("variant") is Array):
-				continue
-			var old_kfs: Array = ntrack["variant"]
-			var expanded_kfs := []
-			var nvmap: Dictionary = unpacked_variants_map[nid]
-
-			for kf in old_kfs:
-				if not (kf is Array) or kf.size() < 2:
-					continue
-				var base_t := float(kf[0])
-				var ref_v := str(kf[1])
-				if nvmap.has(ref_v):
-					var info: Dictionary = nvmap[ref_v]
-					var fnames: Array = info["frames"]
-					var dt := 1.0 / maxf(0.5, float(info["fps"]))
-					for i in range(fnames.size()):
-						expanded_kfs.append([snappedf(base_t + float(i) * dt, 0.01), fnames[i]])
-					var needed_dur := snappedf(base_t + float(fnames.size()) * dt, 0.01)
-					if needed_dur > float(cdef.get("duration", 0.1)):
-						cdef["duration"] = needed_dur
+		if expanded.is_empty():
+			continue
+		var fallback := str(node.default_variant)
+		if expanded.has(fallback):
+			node.default_variant = expanded[fallback].names[0]
+		for clip_name in m.clips:
+			var clip: Dictionary = m.clips[clip_name]
+			var tracks: Dictionary = clip.tracks.get(node.id, {})
+			var keys: Array = tracks.get("variant", [])
+			if keys.is_empty():
+				# A legacy default strip without an explicit variant track still
+				# animates during idle. Do not add tracks to unrelated actions.
+				if expanded.has(fallback) and clip_name == "idle":
+					keys = [[0.0, fallback]]
+					clip.tracks[node.id] = tracks
 				else:
-					expanded_kfs.append(kf)
-
-			ntrack["variant"] = expanded_kfs
-			cdef["interpolation"] = "nearest"
-
+					continue
+			var result := _expand_variant_keys(keys, expanded, clip.duration)
+			if result.is_empty():
+				return {"ok":false,"error":"The %s track exceeds the frame limit." % node.id}
+			tracks.variant = result
 	if m.get("asset_grid_meta") is Dictionary:
-		m["asset_grid_meta"]["mode"] = "converted_native"
+		m.asset_grid_meta.mode = "converted_native"
+	if PetPackIO.save_pet_manifest(pet_id,m) != OK:
+		return {"ok":false,"error":"Could not save the converted manifest."}
+	return {"ok":true,"pet_id":pet_id,"mode":"converted_native","unpacked_frames":created,"dynamic_variants":dynamic}
 
-	PetPackIO.save_pet_manifest(pet_id, m)
-	return {
-		"ok": true,
-		"pet_id": pet_id,
-		"mode": "converted_native",
-		"unpacked_frames": unpacked_frames_count
-	}
+## Expand only the authored interval. Never lengthen a clip, change continuous
+## interpolation, or spill a loop into the next expression on the same node.
+static func _expand_variant_keys(keys: Array, expanded: Dictionary, duration: float) -> Array:
+	var out := []
+	keys.sort_custom(func(a: Array, b: Array) -> bool: return a[0] < b[0])
+	for i in keys.size():
+		var key: Array = keys[i]
+		var name := str(key[1])
+		if not expanded.has(name):
+			out.append(key)
+			continue
+		var t := float(key[0])
+		var end := minf(duration, float(keys[i+1][0])) if i+1 < keys.size() else duration
+		var sequence: Dictionary = expanded[name]
+		var timings: Array = sequence.info.get("durations_ms", [])
+		var idx := 0
+		while idx == 0 or t < end - 0.000001:
+			if out.size() >= PetSchema.SpriteSequence.MAX_STEPS:
+				return []
+			var step: int = idx % sequence.names.size()
+			out.append([snappedf(t,0.000001), sequence.names[step]])
+			t += 1.0 / float(sequence.info.fps) if timings.is_empty() else float(timings[step])*0.001
+			idx += 1
+			if not sequence.info.loop and idx == sequence.names.size():
+				break
+	return out
 
 # ---------------------------------------------------------------------------
 # 4. Empty Canvas & Guide Grid Template PNG Exporter (For Aseprite / Krita / Photoshop)
 # ---------------------------------------------------------------------------
 ## style: "pure_empty" (100% transparent RGBA(0,0,0,0) blank canvas),
 ##        "guide_layer" (transparent with subtle 1px cell corner brackets & baseline cross),
-##        "both" (writes dest_abs_path as 100% blank canvas AND *_guia.png as guide layer!)
+##        "both" (writes dest_abs_path as 100% blank canvas AND *_guide.png as guide layer!)
 static func export_empty_grid_canvas_png(cols: int, rows: int, cell_w: int, cell_h: int, dest_abs_path: String, style: String = "pure_empty", margin: Vector2i = Vector2i.ZERO, spacing: Vector2i = Vector2i.ZERO) -> Dictionary:
+	if PetPackIO.is_builtin_path(dest_abs_path):
+		return {"ok": false, "error": PetPackIO.BUILTIN_READ_ONLY}
 	var c := clampi(cols, MIN_COLS, MAX_COLS)
 	var r := clampi(rows, MIN_ROWS, MAX_ROWS)
 	var cw := clampi(cell_w, MIN_CELL_PX, MAX_CELL_PX)
@@ -740,7 +759,7 @@ static func export_empty_grid_canvas_png(cols: int, rows: int, cell_w: int, cell
 	if total_w > MAX_SHEET_PX or total_h > MAX_SHEET_PX:
 		return {
 			"ok": false,
-			"error": "El lienzo total (%dx%d px) excede el máximo de %dx%d px. Divide las filas en 2 grids con el mismo tamaño de celda." % [total_w, total_h, MAX_SHEET_PX, MAX_SHEET_PX]
+			"error": "The total canvas (%dx%d px) exceeds the maximum of %dx%d px. Split rows into 2 grids with the same cell size." % [total_w, total_h, MAX_SHEET_PX, MAX_SHEET_PX]
 		}
 
 	var written_files: Array[String] = []
@@ -750,11 +769,11 @@ static func export_empty_grid_canvas_png(cols: int, rows: int, cell_w: int, cell
 		blank.fill(Color(0, 0, 0, 0))
 		var err_b := blank.save_png(dest_abs_path)
 		if err_b != OK:
-			return {"ok": false, "error": "No se pudo guardar PNG vacío en " + dest_abs_path}
+			return {"ok": false, "error": "Could not save empty PNG to " + dest_abs_path}
 		written_files.append(dest_abs_path)
 
 	if style in ["guide_layer", "both"]:
-		var guide_path := (dest_abs_path.get_basename() + "_guia.png") if style == "both" else dest_abs_path
+		var guide_path := (dest_abs_path.get_basename() + "_guide.png") if style == "both" else dest_abs_path
 		var guide := Image.create(total_w, total_h, false, Image.FORMAT_RGBA8)
 		guide.fill(Color(0, 0, 0, 0))
 		for ry in range(r):
@@ -780,7 +799,7 @@ static func export_empty_grid_canvas_png(cols: int, rows: int, cell_w: int, cell
 				guide.set_pixel(x0 + cw / 2, y0 + int(ch * 0.82), Color(0.35, 0.98, 0.62, 0.45))
 		var err_g := guide.save_png(guide_path)
 		if err_g != OK:
-			return {"ok": false, "error": "No se pudo guardar PNG guía en " + guide_path}
+			return {"ok": false, "error": "Could not save PNG guide to " + guide_path}
 		written_files.append(guide_path)
 
 	return {
@@ -806,66 +825,7 @@ static func ensure_sample_grid_png() -> String:
 	if FileAccess.file_exists(sample_path):
 		return sample_path
 
-	var cols := 6
-	var rows := 5
-	var cw := 64
-	var ch := 64
-	var sheet := Image.create(cols * cw, rows * ch, false, Image.FORMAT_RGBA8)
-	sheet.fill(Color(0, 0, 0, 0))
-
-	for r in range(rows):
-		var active_cols := 6 if r <= 1 else 4
-		for c in range(active_cols):
-			var cell := Image.create(cw, ch, false, Image.FORMAT_RGBA8)
-			_paint_sample_cyber_cell(cell, r, c, active_cols)
-			sheet.blit_rect(cell, Rect2i(0, 0, cw, ch), Vector2i(c * cw, r * ch))
-
-	sheet.save_png(sample_path)
+	var art := preload("res://scripts/presets/pixel_art_pets.gd").new()
+	if art.jelly_grid().save_png(sample_path) != OK:
+		return ""
 	return sample_path
-
-static func _paint_sample_cyber_cell(cell: Image, row: int, col: int, total: int) -> void:
-	var phase := (float(col) / float(maxi(1, total))) * TAU
-	var bob := int(round(sin(phase) * 3.0))
-	var body_col := Color(0.20, 0.78, 0.92)
-	var trim_col := Color(0.08, 0.26, 0.40)
-	var eye_col := Color(0.95, 1.0, 1.0)
-
-	if row == 1:
-		body_col = Color(0.32, 0.95, 0.76)
-		eye_col = Color(1.0, 0.92, 0.35)
-		bob = int(round(sin(phase * 2.0) * 3.0))
-	elif row == 4:
-		body_col = Color(0.16, 0.42, 0.62)
-		bob = int(round(sin(phase) * 1.5)) + 4
-
-	var squash_w := 0
-	var squash_h := 0
-	var lean_x := 0
-	if row == 2 and col == 1:
-		squash_w = 4
-		squash_h = -4
-		lean_x = -5
-	elif row == 3 and col == 1:
-		squash_w = 4
-		squash_h = -4
-		lean_x = 5
-
-	var bx := 12 - squash_w / 2 + lean_x
-	var by := 18 + bob - squash_h
-	var bw := 40 + squash_w
-	var bh := 36 + squash_h
-
-	BuiltinPetsGenerator._draw_rounded_rect(cell, Rect2i(bx, by, bw, bh), 13, body_col, trim_col, 2)
-	BuiltinPetsGenerator._draw_rounded_rect(cell, Rect2i(bx + 6, by + 8, bw - 12, 16), 6, Color(0.06, 0.12, 0.20), Color(0.18, 0.48, 0.68), 1)
-
-	if row == 4:
-		BuiltinPetsGenerator._draw_line_thick(cell, Vector2(bx + 11, by + 16), Vector2(bx + 18, by + 16), 2.0, Color(0.45, 0.80, 0.95))
-		BuiltinPetsGenerator._draw_line_thick(cell, Vector2(bx + bw - 18, by + 16), Vector2(bx + bw - 11, by + 16), 2.0, Color(0.45, 0.80, 0.95))
-	else:
-		BuiltinPetsGenerator._draw_circle(cell, Vector2(bx + 14, by + 16), 3.0, eye_col)
-		BuiltinPetsGenerator._draw_circle(cell, Vector2(bx + bw - 14, by + 16), 3.0, eye_col)
-
-	if row == 2 and col in [1, 2]:
-		BuiltinPetsGenerator._draw_circle(cell, Vector2(9, 48 if col == 1 else 40), 5.5, Color(1.0, 0.88, 0.32))
-	elif row == 3 and col in [1, 2]:
-		BuiltinPetsGenerator._draw_circle(cell, Vector2(55, 48 if col == 1 else 40), 5.5, Color(1.0, 0.88, 0.32))

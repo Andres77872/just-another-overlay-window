@@ -1,74 +1,89 @@
 class_name BuiltinPetsGenerator
 extends RefCounted
 
+static func _preset_manifest(id: String) -> Dictionary:
+	var preset: Dictionary = PetPackIO.GENERATED_BUILTINS[id]
+	var manifest := PetSchema.make_empty_manifest(id, preset.name)
+	manifest.author = "Just Another Overlay Window"
+	manifest.description = preset.description
+	return manifest
+
+const DesktopIllustrations := preload("res://scripts/presets/desktop_illustrations.gd")
+const EDITION := "desktop-2"
+# Exact fingerprints of the two factory directories shipped before receipts
+# (Spanish and English). A custom asset, extra file or link prevents adoption.
+const LEGACY := {
+	"crt_bot_09":["ceb748881d7ccfd71d5506d6879cc926a7e33cc17c218a53a06f03518430877b","6ce5cf2363ee291858c0665b67fe52c0932cac551223475065284986ebe2e65e"],
+	"nucleo_astral":["d37ed86ec1cb31dcad00a6275b73574d9e3d4f50e1295eae420855f1d794590d","fc3b10d77255f4776a6506f3727bf33cab7e9402afabad9d3d2126790e5d7332"],
+	"bonsai_faro":["75b4813ec21ae5769044e4eabc4c60ba1e45a054d84aef8c99f0017993eeef32","a4bd43784ace1b256fa6a1e191c65eba908f77f08fcb1010e59bd5e90b3b672c"],
+}
+
+static func _old_original(dest: String, id: String) -> bool:
+	var list := PackedStringArray()
+	for prefix in ["","sprites/"]:
+		var folder := DirAccess.open(dest.path_join(prefix))
+		if not folder:
+			return false
+		folder.include_hidden = true
+		var dirs := folder.get_directories()
+		if prefix.is_empty():
+			if dirs != PackedStringArray(["sprites"]) or folder.is_link("sprites"):
+				return false
+		elif not dirs.is_empty():
+			return false
+		for file in folder.get_files():
+			if folder.is_link(file):
+				return false
+			var rel: String = prefix + file
+			list.append(rel + ":" + FileAccess.get_sha256(dest.path_join(rel)) + "\n")
+	list.sort()
+	return "".join(list).sha256_text() in LEGACY[id]
+
+static func build_preset(pid: String) -> Dictionary:
+	var scene: Dictionary
+	match pid:
+		"crt_bot_09": scene = _build_crt_bot(pid)
+		"nucleo_astral": scene = _build_astral_core(pid)
+		"bonsai_faro": scene = _build_bonsai_totem(pid)
+		_: return {}
+	var assets := DesktopIllustrations.new().draw(scene)
+	if assets.is_empty():
+		return {}
+	return {"manifest":PetSchema.validate_and_sanitize_manifest(scene),"assets":assets}
+
 static func ensure_builtin_pets() -> void:
-	PetPackIO.ensure_pets_root()
-	var existing := PetPackIO.list_installed_pets()
-	var ids := {}
-	for m in existing:
-		ids[str(m["id"])] = true
+	var root := DirAccess.open(PetPackIO.ensure_pets_root())
+	if root == null:
+		return
+	for pid in PetPackIO.GENERATED_BUILTIN_IDS:
+		if root.is_link(pid):
+			continue
+		var dest := PetPackIO.get_pet_dir(pid)
+		var marker := dest.path_join(PetPackIO.BUILTIN_RECEIPT)
+		var receipt: String = pid + "\n" + EDITION
+		var refresh := DirAccess.dir_exists_absolute(dest)
+		if refresh:
+			if FileAccess.file_exists(marker):
+				# A newer Studio may own this installation. Never downgrade.
+				continue
+			if not _old_original(dest,pid):
+				continue
+		var pack := build_preset(pid)
+		if pack.is_empty():
+			continue
+		pack.assets[PetPackIO.BUILTIN_RECEIPT] = receipt.to_utf8_buffer()
+		var result := PetPackIO._publish_pet(pid,pack.manifest,pack.assets,refresh)
+		if not result.ok and not FileAccess.file_exists(dest.path_join("manifest.json")):
+			push_warning("Could not install %s. %s" % [pid,result.error])
+	PetPackIO.ensure_builtin_packs()
 
-	if not ids.has("crt_bot_09"):
-		_build_crt_bot()
-	if not ids.has("nucleo_astral"):
-		_build_astral_core()
-	if not ids.has("bonsai_faro"):
-		_build_bonsai_totem()
-
-# ---------------------------------------------------------------------------
-# 1. CRT-09 Sintetizador (Retro CRT Cyber Companion with holographic keybar)
-# ---------------------------------------------------------------------------
-static func _build_crt_bot() -> void:
-	var pid := "crt_bot_09"
-	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pid))
-	var sdir := pdir.path_join("sprites")
-	DirAccess.make_dir_recursive_absolute(sdir)
-
-	# Holographic keyboard deck
-	var deck := Image.create(170, 34, false, Image.FORMAT_RGBA8)
-	_draw_rounded_rect(deck, Rect2i(4, 6, 162, 22), 8, Color(0.08, 0.14, 0.24, 0.88), Color(0.25, 0.88, 1.0, 0.95), 2)
-	for kx in range(16, 152, 14):
-		_draw_rounded_rect(deck, Rect2i(kx, 11, 10, 11), 2, Color(0.22, 0.85, 0.98, 0.65), Color(0.65, 0.98, 1.0, 0.9), 1)
-	deck.save_png(sdir.path_join("holo_deck.png"))
-
-	# CRT Monitor Chassis
-	var chassis := Image.create(136, 116, false, Image.FORMAT_RGBA8)
-	_draw_rounded_rect(chassis, Rect2i(36, 98, 64, 14), 5, Color(0.18, 0.21, 0.28), Color(0.10, 0.12, 0.16), 2)
-	_draw_rounded_rect(chassis, Rect2i(8, 8, 120, 94), 18, Color(0.86, 0.84, 0.78), Color(0.22, 0.25, 0.32), 3)
-	_draw_rounded_rect(chassis, Rect2i(14, 14, 108, 76), 13, Color(0.15, 0.18, 0.24), Color(0.32, 0.36, 0.44), 2)
-	# Power LED
-	_draw_circle(chassis, Vector2(106, 95), 3.5, Color(0.2, 0.95, 0.55))
-	chassis.save_png(sdir.path_join("chassis.png"))
-	chassis.save_png(pdir.path_join("preview.png"))
-
-	# Antenna
-	var ant := Image.create(28, 44, false, Image.FORMAT_RGBA8)
-	_draw_line_thick(ant, Vector2(14, 40), Vector2(14, 12), 3.0, Color(0.45, 0.52, 0.62))
-	_draw_circle(ant, Vector2(14, 10), 7.0, Color(0.22, 0.92, 1.0))
-	_draw_circle(ant, Vector2(12, 8), 2.5, Color(0.92, 1.0, 1.0))
-	ant.save_png(sdir.path_join("antenna.png"))
-
-	# CRT Screens (5 expressions)
-	_make_crt_screen("normal").save_png(sdir.path_join("screen_normal.png"))
-	_make_crt_screen("blink").save_png(sdir.path_join("screen_blink.png"))
-	_make_crt_screen("typing").save_png(sdir.path_join("screen_typing.png"))
-	_make_crt_screen("happy").save_png(sdir.path_join("screen_happy.png"))
-	_make_crt_screen("sleep").save_png(sdir.path_join("screen_sleep.png"))
-
-	# Mechanical Floating Paws
-	var paw := Image.create(34, 34, false, Image.FORMAT_RGBA8)
-	_draw_rounded_rect(paw, Rect2i(4, 4, 26, 26), 9, Color(0.90, 0.88, 0.82), Color(0.20, 0.24, 0.32), 2)
-	_draw_rounded_rect(paw, Rect2i(9, 18, 16, 7), 3, Color(0.22, 0.88, 1.0), Color(0.22, 0.88, 1.0), 0)
-	paw.save_png(sdir.path_join("paw.png"))
-
-	var m := PetSchema.make_empty_manifest(pid, "CRT-09 Sintetizador")
-	m["author"] = "Just Another Overlay Window"
-	m["description"] = " Sintetizador CRT retro con brazos flotantes, expresiones de fósforo y antena con inercia física."
-	m["root_offset"] = [160.0, 225.0]
+static func _build_crt_bot(pid: String) -> Dictionary:
+	var m := _preset_manifest(pid)
+	m["root_offset"] = [160.0, 213.0]
 
 	var n_deck := PetSchema.make_default_node("holo_deck", "", "sprites/holo_deck.png")
 	n_deck["position"] = [0.0, 18.0]
-	n_deck["z_index"] = -2
+	n_deck["z_index"] = 1
 	n_deck["spring"]["float_amp"] = 1.5
 	n_deck["spring"]["float_freq"] = 0.55
 
@@ -92,7 +107,7 @@ static func _build_crt_bot() -> void:
 	n_screen["kpm_fx"]["glow_boost"] = 0.35
 
 	var n_ant := PetSchema.make_default_node("antenna", "chassis", "sprites/antenna.png")
-	n_ant["position"] = [30.0, -52.0]
+	n_ant["position"] = [30.0, -60.0]
 	n_ant["pivot"] = [0.0, 18.0]
 	n_ant["z_index"] = -1
 	n_ant["spring"] = {"enabled": true, "stiffness": 150.0, "damping": 9.0, "drag_inertia": 0.85, "float_amp": 0.0, "float_freq": 1.0, "float_phase": 0.0}
@@ -217,84 +232,11 @@ static func _build_crt_bot() -> void:
 			"tracks": {}
 		}
 	}
-	PetPackIO.save_pet_manifest(pid, m)
+	return m
 
-static func _make_crt_screen(mode: String) -> Image:
-	var img := Image.create(96, 64, false, Image.FORMAT_RGBA8)
-	_draw_rounded_rect(img, Rect2i(2, 2, 92, 60), 9, Color(0.04, 0.11, 0.16), Color(0.10, 0.35, 0.45), 2)
-	var cyan := Color(0.28, 0.96, 1.0)
-	var glow := Color(0.55, 1.0, 0.85)
-	match mode:
-		"normal":
-			_draw_rounded_rect(img, Rect2i(24, 22, 12, 18), 5, cyan, cyan, 0)
-			_draw_rounded_rect(img, Rect2i(60, 22, 12, 18), 5, cyan, cyan, 0)
-			_draw_line_thick(img, Vector2(41, 46), Vector2(55, 46), 2.5, cyan)
-		"blink":
-			_draw_line_thick(img, Vector2(22, 31), Vector2(38, 31), 3.0, cyan)
-			_draw_line_thick(img, Vector2(58, 31), Vector2(74, 31), 3.0, cyan)
-			_draw_line_thick(img, Vector2(42, 46), Vector2(54, 46), 2.0, cyan)
-		"typing":
-			# Focused > < cyber chevrons + synth waveform
-			_draw_line_thick(img, Vector2(22, 22), Vector2(34, 29), 3.0, glow)
-			_draw_line_thick(img, Vector2(34, 29), Vector2(22, 36), 3.0, glow)
-			_draw_line_thick(img, Vector2(74, 22), Vector2(62, 29), 3.0, glow)
-			_draw_line_thick(img, Vector2(62, 29), Vector2(74, 36), 3.0, glow)
-			_draw_line_thick(img, Vector2(24, 49), Vector2(36, 44), 2.2, cyan)
-			_draw_line_thick(img, Vector2(36, 44), Vector2(48, 52), 2.2, cyan)
-			_draw_line_thick(img, Vector2(48, 52), Vector2(60, 43), 2.2, cyan)
-			_draw_line_thick(img, Vector2(60, 43), Vector2(72, 49), 2.2, cyan)
-		"happy":
-			_draw_line_thick(img, Vector2(22, 33), Vector2(30, 23), 3.2, glow)
-			_draw_line_thick(img, Vector2(30, 23), Vector2(38, 33), 3.2, glow)
-			_draw_line_thick(img, Vector2(58, 33), Vector2(66, 23), 3.2, glow)
-			_draw_line_thick(img, Vector2(66, 23), Vector2(74, 33), 3.2, glow)
-			_draw_line_thick(img, Vector2(38, 45), Vector2(48, 51), 2.8, glow)
-			_draw_line_thick(img, Vector2(48, 51), Vector2(58, 45), 2.8, glow)
-		"sleep":
-			var dim := Color(0.16, 0.55, 0.62)
-			_draw_line_thick(img, Vector2(23, 34), Vector2(36, 34), 2.5, dim)
-			_draw_line_thick(img, Vector2(60, 34), Vector2(73, 34), 2.5, dim)
-			_draw_line_thick(img, Vector2(64, 14), Vector2(76, 14), 2.0, dim)
-			_draw_line_thick(img, Vector2(76, 14), Vector2(64, 23), 2.0, dim)
-			_draw_line_thick(img, Vector2(64, 23), Vector2(76, 23), 2.0, dim)
-	return img
-
-# ---------------------------------------------------------------------------
-# 2. Núcleo Astral KPM (Arcane Geometric Reactor / Non-animal Reactive Core)
-# ---------------------------------------------------------------------------
-static func _build_astral_core() -> void:
-	var pid := "nucleo_astral"
-	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pid))
-	var sdir := pdir.path_join("sprites")
-	DirAccess.make_dir_recursive_absolute(sdir)
-
-	# Astrolabe outer ring
-	var ring := Image.create(168, 168, false, Image.FORMAT_RGBA8)
-	_draw_ring(ring, Vector2(84, 84), 72.0, 63.0, Color(0.96, 0.78, 0.34, 0.92))
-	_draw_ring(ring, Vector2(84, 84), 56.0, 52.0, Color(0.45, 0.72, 1.0, 0.75))
-	for a_deg in range(0, 360, 45):
-		var rad := deg_to_rad(float(a_deg))
-		var p := Vector2(84, 84) + Vector2(cos(rad), sin(rad)) * 67.5
-		_draw_circle(ring, p, 4.5, Color(0.48, 0.96, 1.0))
-	ring.save_png(sdir.path_join("outer_ring.png"))
-
-	# Diamond Crystal Core (calm vs overdrive vs dormant)
-	var core_calm := _make_crystal_img(Color(0.28, 0.76, 1.0), Color(0.75, 0.96, 1.0))
-	core_calm.save_png(sdir.path_join("core_calm.png"))
-	core_calm.save_png(pdir.path_join("preview.png"))
-	_make_crystal_img(Color(0.98, 0.44, 0.92), Color(1.0, 0.95, 0.65)).save_png(sdir.path_join("core_overdrive.png"))
-	_make_crystal_img(Color(0.18, 0.32, 0.52), Color(0.35, 0.52, 0.72)).save_png(sdir.path_join("core_dormant.png"))
-
-	# Satellite Rune Orb
-	var sat := Image.create(36, 36, false, Image.FORMAT_RGBA8)
-	_draw_circle(sat, Vector2(18, 18), 13.0, Color(0.36, 0.88, 1.0, 0.92))
-	_draw_circle(sat, Vector2(18, 18), 7.5, Color(0.95, 0.98, 1.0))
-	sat.save_png(sdir.path_join("satellite.png"))
-
-	var m := PetSchema.make_empty_manifest(pid, "Núcleo Astral KPM")
-	m["author"] = "Just Another Overlay Window"
-	m["description"] = "Reactor geométrico arcano: acelera sus anillos, brillo y emisión estelar proporcionalmente a tu KPM."
-	m["root_offset"] = [160.0, 165.0]
+static func _build_astral_core(pid: String) -> Dictionary:
+	var m := _preset_manifest(pid)
+	m["root_offset"] = [160.0, 138.0]
 
 	var n_ring := PetSchema.make_default_node("outer_ring", "", "sprites/outer_ring.png")
 	n_ring["z_index"] = -1
@@ -312,12 +254,12 @@ static func _build_astral_core() -> void:
 	n_core["kpm_fx"] = {"glow_boost": 0.55, "float_speed_mul": 1.8, "particle_rate_max": 30, "particle_color": "#a87ffb"}
 
 	var n_sat_l := PetSchema.make_default_node("sat_left", "", "sprites/satellite.png")
-	n_sat_l["position"] = [-68.0, 6.0]
+	n_sat_l["position"] = [-86.0, 6.0]
 	n_sat_l["z_index"] = 2
 	n_sat_l["spring"] = {"enabled": true, "stiffness": 290.0, "damping": 14.0, "drag_inertia": 0.65, "float_amp": 5.0, "float_freq": 0.9, "float_phase": 0.0}
 
 	var n_sat_r := PetSchema.make_default_node("sat_right", "", "sprites/satellite.png")
-	n_sat_r["position"] = [68.0, -6.0]
+	n_sat_r["position"] = [86.0, -6.0]
 	n_sat_r["z_index"] = 2
 	n_sat_r["spring"] = {"enabled": true, "stiffness": 290.0, "damping": 14.0, "drag_inertia": 0.65, "float_amp": 5.0, "float_freq": 0.9, "float_phase": 3.14}
 
@@ -360,7 +302,7 @@ static func _build_astral_core() -> void:
 		},
 		"click_left": {
 			"duration": 0.22, "loop": false, "interpolation": "cubic",
-			"impulses": [{"node_id": "outer_ring", "pos": [0.0, 0.0], "scale": [0.18, 0.18], "rot_deg": 35.0}],
+			"impulses": [{"node_id": "outer_ring", "pos": [0.0, 0.0], "scale": [0.08, 0.08], "rot_deg": 35.0}],
 			"tracks": {"core": {"variant": [[0.0, "overdrive"], [0.20, "calm"]]}}
 		},
 		"click_right": {
@@ -389,7 +331,7 @@ static func _build_astral_core() -> void:
 			"duration": 0.7, "loop": false, "interpolation": "cubic",
 			"impulses": [
 				{"node_id": "core", "pos": [0.0, -14.0], "scale": [0.28, 0.28], "rot_deg": 0.0},
-				{"node_id": "outer_ring", "pos": [0.0, 0.0], "scale": [0.22, 0.22], "rot_deg": 90.0}
+				{"node_id": "outer_ring", "pos": [0.0, 0.0], "scale": [0.11, 0.11], "rot_deg": 90.0}
 			],
 			"tracks": {"core": {"variant": [[0.0, "overdrive"], [0.68, "calm"]]}}
 		},
@@ -403,57 +345,11 @@ static func _build_astral_core() -> void:
 			"tracks": {}
 		}
 	}
-	PetPackIO.save_pet_manifest(pid, m)
+	return m
 
-static func _make_crystal_img(primary: Color, hi: Color) -> Image:
-	var img := Image.create(96, 120, false, Image.FORMAT_RGBA8)
-	for y in range(12, 108):
-		var dy := absf(float(y) - 60.0) / 48.0
-		var half_w := int((1.0 - dy) * 34.0)
-		for x in range(48 - half_w, 48 + half_w + 1):
-			var side_t := float(x - (48 - half_w)) / float(maxi(1, half_w * 2))
-			var col := primary.lerp(hi, 0.65 if side_t < 0.48 else 0.15)
-			if abs(x - 48) <= 1 or abs(x - (48 - half_w)) <= 1 or abs(x - (48 + half_w)) <= 1:
-				col = hi
-			img.set_pixel(x, y, col)
-	return img
-
-# ---------------------------------------------------------------------------
-# 3. Bonsái de Luz (Serene Botanical Totem with Pendulum Spirit Lanterns)
-# ---------------------------------------------------------------------------
-static func _build_bonsai_totem() -> void:
-	var pid := "bonsai_faro"
-	var pdir := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pid))
-	var sdir := pdir.path_join("sprites")
-	DirAccess.make_dir_recursive_absolute(sdir)
-
-	var pot := Image.create(128, 44, false, Image.FORMAT_RGBA8)
-	_draw_rounded_rect(pot, Rect2i(10, 6, 108, 12), 5, Color(0.32, 0.36, 0.44), Color(0.85, 0.72, 0.38), 2)
-	_draw_rounded_rect(pot, Rect2i(20, 16, 88, 24), 8, Color(0.24, 0.28, 0.35), Color(0.14, 0.17, 0.22), 2)
-	pot.save_png(sdir.path_join("pot.png"))
-
-	var trunk := Image.create(80, 96, false, Image.FORMAT_RGBA8)
-	_draw_line_thick(trunk, Vector2(40, 88), Vector2(36, 46), 13.0, Color(0.42, 0.28, 0.19))
-	_draw_line_thick(trunk, Vector2(36, 46), Vector2(44, 18), 9.0, Color(0.46, 0.31, 0.21))
-	_draw_line_thick(trunk, Vector2(37, 50), Vector2(14, 34), 6.0, Color(0.44, 0.30, 0.20))
-	_draw_line_thick(trunk, Vector2(40, 40), Vector2(66, 28), 6.0, Color(0.44, 0.30, 0.20))
-	trunk.save_png(sdir.path_join("trunk.png"))
-
-	var canopy_calm := _make_canopy_img(false)
-	canopy_calm.save_png(sdir.path_join("canopy_calm.png"))
-	canopy_calm.save_png(pdir.path_join("preview.png"))
-	_make_canopy_img(true).save_png(sdir.path_join("canopy_bloom.png"))
-
-	var lantern := Image.create(28, 46, false, Image.FORMAT_RGBA8)
-	_draw_line_thick(lantern, Vector2(14, 2), Vector2(14, 14), 2.0, Color(0.88, 0.74, 0.38))
-	_draw_rounded_rect(lantern, Rect2i(5, 14, 18, 24), 6, Color(1.0, 0.88, 0.42, 0.95), Color(0.55, 0.38, 0.16), 2)
-	_draw_circle(lantern, Vector2(14, 26), 5.0, Color(1.0, 0.98, 0.85))
-	lantern.save_png(sdir.path_join("lantern.png"))
-
-	var m := PetSchema.make_empty_manifest(pid, "Bonsái de Luz")
-	m["author"] = "Just Another Overlay Window"
-	m["description"] = "Tótem botánico con faroles colgantes en péndulo que se iluminan y florecen con tus teclas."
-	m["root_offset"] = [160.0, 242.0]
+static func _build_bonsai_totem(pid: String) -> Dictionary:
+	var m := _preset_manifest(pid)
+	m["root_offset"] = [160.0, 233.0]
 
 	var n_pot := PetSchema.make_default_node("pot", "", "sprites/pot.png")
 	n_pot["position"] = [0.0, 0.0]
@@ -476,13 +372,13 @@ static func _build_bonsai_totem() -> void:
 	n_canopy["kpm_fx"]["glow_boost"] = 0.30
 
 	var n_lan_l := PetSchema.make_default_node("lantern_left", "canopy", "sprites/lantern.png")
-	n_lan_l["position"] = [-52.0, 28.0]
+	n_lan_l["position"] = [-56.0, 28.0]
 	n_lan_l["pivot"] = [0.0, -20.0]
 	n_lan_l["z_index"] = 3
 	n_lan_l["spring"] = {"enabled": true, "stiffness": 120.0, "damping": 7.5, "drag_inertia": 0.95, "float_amp": 0.0, "float_freq": 0.6, "float_phase": 0.0}
 
 	var n_lan_r := PetSchema.make_default_node("lantern_right", "canopy", "sprites/lantern.png")
-	n_lan_r["position"] = [52.0, 24.0]
+	n_lan_r["position"] = [56.0, 24.0]
 	n_lan_r["pivot"] = [0.0, -20.0]
 	n_lan_r["z_index"] = 3
 	n_lan_r["spring"] = {"enabled": true, "stiffness": 120.0, "damping": 7.5, "drag_inertia": 0.95, "float_amp": 0.0, "float_freq": 0.6, "float_phase": 1.5}
@@ -564,21 +460,8 @@ static func _build_bonsai_totem() -> void:
 			"tracks": {}
 		}
 	}
-	PetPackIO.save_pet_manifest(pid, m)
+	return m
 
-static func _make_canopy_img(bloom: bool) -> Image:
-	var img := Image.create(168, 108, false, Image.FORMAT_RGBA8)
-	_draw_circle(img, Vector2(84, 56), 42.0, Color(0.16, 0.62, 0.52))
-	_draw_circle(img, Vector2(44, 64), 30.0, Color(0.14, 0.54, 0.46))
-	_draw_circle(img, Vector2(124, 62), 31.0, Color(0.18, 0.66, 0.55))
-	_draw_circle(img, Vector2(84, 44), 32.0, Color(0.26, 0.78, 0.62))
-	if bloom:
-		for p in [Vector2(52, 48), Vector2(84, 34), Vector2(114, 50), Vector2(68, 66), Vector2(102, 68), Vector2(36, 66)]:
-			_draw_circle(img, p, 6.5, Color(1.0, 0.88, 0.48))
-			_draw_circle(img, p, 3.2, Color(1.0, 0.98, 0.90))
-	return img
-
-# ---------------------------------------------------------------------------
 # Lightweight software vector raster helpers for crisp RGBA PNG generation
 # ---------------------------------------------------------------------------
 static func _draw_rounded_rect(img: Image, rect: Rect2i, radius: int, fill: Color, border: Color, border_w: int) -> void:
