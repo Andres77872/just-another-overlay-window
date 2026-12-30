@@ -153,8 +153,9 @@ class Studio:
         pet = self.call("pet_create", mode="custom_empty", name="Drop", activate_on_overlay=True)
         self.control("focus_studio")
         self.call("pet_patch_manifest", description="Dew drop", save=False)
-        assert self.control("undo")["studio"]["redo_steps"] == 1
         self.control("close_studio", reject=True)
+        # Undoing back to the saved pet leaves nothing to lose.
+        assert self.control("undo")["studio"]["redo_steps"] == 1
         self.control("redo")
         assert self.manifest()["description"] == "Dew drop"
         self.control("save")
@@ -334,7 +335,10 @@ class Studio:
         assert cell("inspect", 0)["color"] == other
         assert cell("inspect")["color"] == "#ac37e2ff"
         duplicate = cell("duplicate")
-        assert duplicate["new_variant"] in self.manifest()["nodes"][0]["variants"]
+        copied = self.manifest()
+        saved = json.loads((self.pets / copied["id"] / "manifest.json").read_text())
+        for source in (copied, saved): # Agent edits are saved by default.
+            assert duplicate["new_variant"] in source["nodes"][0]["variants"]
         self.round_trip()
         assert cell("inspect")["color"] == "#ac37e2ff"
         cell("edit", ops=[{"op": "set_pixels", "pixels": [[0, 0, "#00000000"]]}])

@@ -29,7 +29,7 @@ func _init() -> void:
 	vbox.add_child(hrow)
 
 	var hdr := Label.new()
-	hdr.text = "Live Monitor (3 Channels + Springs)"
+	hdr.text = "What is playing"
 	hdr.add_theme_font_size_override("font_size", 11)
 	hdr.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
 	hrow.add_child(hdr)
@@ -39,7 +39,7 @@ func _init() -> void:
 	_springs_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_springs_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	_springs_lbl.clip_text = true
-	_springs_lbl.add_theme_font_size_override("font_size", 10)
+	_springs_lbl.add_theme_font_size_override("font_size", 11)
 	_springs_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_AMBER)
 	hrow.add_child(_springs_lbl)
 
@@ -54,7 +54,8 @@ func _init() -> void:
 	grid.add_child(_ch0_lbl)
 	grid.add_child(_ch0_bar)
 
-	_kpm_lbl = _make_small_lbl("0 KPM · Idle 0s")
+	_kpm_lbl = _make_small_lbl("0 KPM")
+	_kpm_lbl.mouse_filter = Control.MOUSE_FILTER_STOP
 	_kpm_bar = _make_bar()
 	grid.add_child(_kpm_lbl)
 	grid.add_child(_kpm_bar)
@@ -70,9 +71,9 @@ func _init() -> void:
 	grid.add_child(_chb_bar)
 
 	_events_lbl = Label.new()
-	_events_lbl.text = "Events: waiting for stimuli..."
-	_events_lbl.clip_text = true
-	_events_lbl.add_theme_font_size_override("font_size", 10)
+	_events_lbl.text = "Recent: nothing yet"
+	_events_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_events_lbl.add_theme_font_size_override("font_size", 11)
 	_events_lbl.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	vbox.add_child(_events_lbl)
 
@@ -82,33 +83,36 @@ func bind_engine(target_rig: PetRigBase, target_behavior: BehaviorEngine) -> voi
 		behavior = target_behavior
 		if behavior != null:
 			behavior.action_triggered.connect(func(cname: String, reason: String) -> void:
-				_push_log("⚡ %s → %s" % [reason, cname])
+				_push_log("%s (%s)" % [cname, reason])
 			)
 			behavior.state_changed.connect(func(st: String, cname: String) -> void:
-				_push_log("🔄 %s → %s" % [st, cname])
+				_push_log(cname if st == cname or st == "manual:" + cname else "%s (%s)" % [cname, st])
 			)
 
 func _push_log(entry: String) -> void:
+	# A rebuilt rig announces the same pose again.
+	if not _event_log.is_empty() and _event_log[0] == entry:
+		return
 	_event_log.push_front(entry)
 	if _event_log.size() > 3:
 		_event_log.resize(3)
 	if _events_lbl != null:
-		_events_lbl.text = "Events: " + "  ·  ".join(PackedStringArray(_event_log))
+		_events_lbl.text = "Recent: " + "  ·  ".join(PackedStringArray(_event_log))
 
 func _process(_delta: float) -> void:
 	if rig == null or behavior == null or not is_visible_in_tree():
 		return
 
-	_update_channel_row("Posture", rig.get_channel_playback_status(0), _ch0_lbl, _ch0_bar)
+	_update_channel_row("Pose", rig.get_channel_playback_status(0), _ch0_lbl, _ch0_bar)
 	_update_channel_row("Action A", rig.get_channel_playback_status(1), _cha_lbl, _cha_bar)
 	_update_channel_row("Action B", rig.get_channel_playback_status(2), _chb_lbl, _chb_bar)
 
-	_kpm_lbl.text = "%d KPM · C:%d · %.0fs%s" % [
+	_kpm_lbl.text = "%d KPM · idle %.0f s%s" % [
 		int(round(behavior.current_kpm)),
-		behavior.typing_combo,
 		behavior.idle_seconds,
-		(" · 🎯" + behavior.hovered_hitbox_id) if not behavior.hovered_hitbox_id.is_empty() else ""
+		(" · on " + behavior.hovered_hitbox_id) if not behavior.hovered_hitbox_id.is_empty() else ""
 	]
+	_kpm_lbl.tooltip_text = "%d keys in a row" % behavior.typing_combo
 	_kpm_bar.value = clampf((behavior.current_kpm / 340.0) * 100.0, 0.0, 100.0)
 	_springs_lbl.text = rig.get_springs_status_summary()
 
@@ -125,7 +129,7 @@ func _make_small_lbl(txt: String) -> Label:
 	l.text = txt
 	l.clip_text = true
 	l.custom_minimum_size = Vector2(138, 0)
-	l.add_theme_font_size_override("font_size", 10)
+	l.add_theme_font_size_override("font_size", 11)
 	l.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
 	return l
 

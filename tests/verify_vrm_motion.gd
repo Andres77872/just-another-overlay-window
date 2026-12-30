@@ -41,6 +41,7 @@ func _run() -> void:
 	await _check_recovery()
 	await _check_recipes()
 	print("PET_TEST_OK" if failures == 0 else "PET_TEST_FAIL", " · ", checks, " VRM checks · ", failures, " failures")
+	studio._mark_dirty(false) # Discard the test edits. Quitting would ask first.
 	app._on_context_menu_id(99)
 
 func _draw_ui() -> void:
@@ -193,9 +194,9 @@ func _check_timeline() -> void:
 	studio.motion_transport.seek(0.72)
 	await _gesture("ctrl_v")
 	check(sheet._collect_node_keyframe_times(hips).size() == initial.size() + 1 and sheet._collect_node_keyframe_times(spine).has(0.72), "Copy and paste the two rows with Ctrl+C and Ctrl+V")
-	var before := studio._snapshot_text()
+	var before := var_to_bytes(studio.working_manifest)
 	studio.motion_session.key_command("paste")
-	check(before == studio._snapshot_text(), "Pasting over an occupied destination does not discard keys")
+	check(before == var_to_bytes(studio.working_manifest), "Pasting over an occupied destination does not discard keys")
 	await _gesture("ctrl_z")
 	check(sheet._collect_node_keyframe_times(hips) == moved, "Ctrl+Z undoes the full paste")
 	await _gesture("ctrl_y")

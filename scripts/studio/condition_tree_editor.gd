@@ -5,8 +5,9 @@ extends VBoxContainer
 signal edited(expression: Dictionary)
 signal invalid(message: String)
 
+const Words := preload("res://scripts/studio/rule_words.gd")
 const OPS := ["", "AND", "OR", "NOT"]
-const METRICS := ["keys_today", "clicks_today", "clicks_left_today", "clicks_right_today", "keys_session", "clicks_session", "keys_lifetime", "clicks_lifetime", "scroll_today"]
+const OP_WORDS := {"": "Always", "AND": "All of these (AND)", "OR": "Any of these (OR)", "NOT": "Not (NOT)"}
 const EQUALITY := ["mouse_in_hitbox", "mouse_over_pet", "is_dragging", "active_clip", "active_clip_has_tag"]
 var _expression := {}
 var _manifest := {}
@@ -149,42 +150,35 @@ func _row(depth: int) -> HBoxContainer:
 		row.add_child(guide)
 	return row
 
-func _button(row: Control, label: String, tip: String, action: Callable) -> void:
-	var b := Button.new()
-	b.text = label
-	b.tooltip_text = tip
-	b.pressed.connect(action)
-	row.add_child(b)
+func _button(row: Control, label: String, icon: String, tip: String, action: Callable) -> void:
+	StudioTheme.add_button(row, label, action, icon, tip, "ghost" if label.is_empty() else "")
 
-func _options(row: Control, items: Array, current: String, width: int) -> OptionButton:
+func _options(row: Control, words: Dictionary, current: String, width: int, tip: String) -> OptionButton:
 	var select := OptionButton.new()
 	select.fit_to_longest_item = false
+	select.clip_text = true
 	select.custom_minimum_size.x = width
 	select.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	for item in items:
-		select.add_item(str(item))
-	if current not in items:
-		select.add_item(current)
-	select.select(items.find(current) if current in items else select.item_count - 1)
-	select.tooltip_text = current
+	select.tooltip_text = tip
+	select.accessibility_name = tip
+	Words.fill(select, words, current)
 	row.add_child(select)
 	return select
 
 func _draw_group(node: Dictionary, path: Array) -> void:
 	var op := str(node.get("op", "" if node.get("type") == "always" else "AND"))
 	var row := _row(path.size())
-	var labels := ["Always", "All · AND", "Any · OR", "Invert · NOT"]
-	var choice := _options(row, labels, labels[OPS.find(op)], 104)
+	var choice := _options(row, OP_WORDS, op, 130, "How the conditions below combine")
 	choice.item_selected.connect(_change_operator.bind(path))
 	if path.is_empty():
 		root_operator = choice
 	if op == "NOT":
-		_button(row, "Remove NOT", "Keep content without inversion", _toggle_not.bind(path))
+		_button(row, "Remove NOT", "", "Keep the content without inverting it", _toggle_not.bind(path))
 	else:
-		_button(row, "+ Condition", "Add a comparison to the group", _append.bind(path, false))
-		_button(row, "+ Group", "Add a subgroup of conditions", _append.bind(path, true))
+		_button(row, "Condition", "plus", "Add a comparison here", _append.bind(path, false))
+		_button(row, "Group", "plus", "Add a group with its own AND or OR", _append.bind(path, true))
 	if not path.is_empty():
-		_button(row, "×", "Remove this group", _remove.bind(path))
+		_button(row, "", "close", "Remove this group", _remove.bind(path))
 	if op == "NOT":
 		_draw_node(node.condition, path + [-1])
 	elif node.has("conditions"):
@@ -205,27 +199,23 @@ func _set_field(path: Array, field: String, value: Variant) -> void:
 	_replace(path, node, false)
 
 func _number(row: Control, initial: float, callback: Callable, step := 0.001, low := -1.0e12, high := 1.0e12) -> void:
-	var spin := SpinBox.new()
-	spin.min_value = low
-	spin.max_value = high
-	spin.step = step
+	var spin := StudioTheme.make_spin(low, high, step)
 	spin.value = initial
-	spin.custom_minimum_size.x = 72
-	spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	spin.value_changed.connect(callback)
 	row.add_child(spin)
 
 func _draw_leaf(node: Dictionary, path: Array) -> void:
 	var type := str(node.get("type", "always"))
 	var row := _row(path.size())
-	var types := _options(row, PetSchema.VALID_CONDITION_TYPES, type, 104)
+	var types := _options(row, Words.CONDITIONS, type, 130, "What to compare")
+	types.size_flags_stretch_ratio = 1.6
 	types.item_selected.connect(func(i: int) -> void:
-		_replace(path, _new_leaf(types.get_item_text(i)))
+		_replace(path, _new_leaf(types.get_item_metadata(i)))
 	)
 	if type not in ["always", "random_chance"]:
-		var choices: Array = ["==", "!="] if type in EQUALITY else PetSchema.VALID_COMPARISONS
-		var compare := _options(row, choices, str(node.get("cmp", ">=")), 44)
-		compare.item_selected.connect(func(i: int) -> void: _set_field(path, "cmp", compare.get_item_text(i)))
+		var compare := _options(row, Words.EQUALITY if type in EQUALITY else Words.COMPARISONS, str(node.get("cmp", ">=")), 58, "Comparison")
+		compare.size_flags_horizontal = Control.SIZE_FILL
+		compare.item_selected.connect(func(i: int) -> void: _set_field(path, "cmp", compare.get_item_metadata(i)))
 	if type in ["is_dragging", "mouse_over_pet"]:
 		var toggle := CheckBox.new()
 		toggle.text = "Yes"
@@ -234,23 +224,22 @@ func _draw_leaf(node: Dictionary, path: Array) -> void:
 		row.add_child(toggle)
 	elif type in EQUALITY:
 		var field := "zone_id" if node.has("zone_id") else ("tag" if node.has("tag") else "value")
-		var refs := _options(row, _choices(type), str(node.get(field, "")), 82)
-		refs.item_selected.connect(func(i: int) -> void: _set_field(path, field, refs.get_item_text(i)))
+		var refs := _options(row, Words.plain(_choices(type)), str(node.get(field, "")), 82, Words.CONDITIONS[type])
+		refs.item_selected.connect(func(i: int) -> void: _set_field(path, field, refs.get_item_metadata(i)))
 	elif type == "random_chance":
 		_number(row, float(node.value), func(v: float) -> void: _set_field(path, "value", v), 0.001, 0.0, 1.0)
 	elif type != "always":
 		_number(row, float(node.get("value", 0)), func(v: float) -> void: _set_field(path, "value", v))
-	_button(row, "¬", "Negate only this comparison", _toggle_not.bind(path))
-	_button(row, "×", "Remove this comparison", _remove.bind(path))
+	_button(row, "Not", "", "Invert only this comparison", _toggle_not.bind(path))
+	_button(row, "", "close", "Remove this comparison", _remove.bind(path))
 	if type in ["counter_value", "pointer_distance", "kpm"]:
 		var extra := _row(path.size() + 1)
 		var label := Label.new()
-		label.text = {"counter_value":"Counter", "pointer_distance":"Origin X, Y", "kpm":"Hold (s)"}[type]
-		label.add_theme_font_size_override("font_size", 11)
+		label.text = {"counter_value":"Counter", "pointer_distance":"Measured from X, Y", "kpm":"Stays true for (s)"}[type]
 		extra.add_child(label)
 		if type == "counter_value":
-			var metric := _options(extra, METRICS, str(node.get("metric", "keys_today")), 96)
-			metric.item_selected.connect(func(i: int) -> void: _set_field(path, "metric", metric.get_item_text(i)))
+			var metric := _options(extra, Words.METRICS, str(node.get("metric", "keys_today")), 96, "Counter")
+			metric.item_selected.connect(func(i: int) -> void: _set_field(path, "metric", metric.get_item_metadata(i)))
 		elif type == "kpm":
 			_number(extra, float(node.get("hold_exit_sec", 0)), func(v: float) -> void: _set_field(path, "hold_exit_sec", v), 0.001, 0, 30)
 		else:

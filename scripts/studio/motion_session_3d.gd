@@ -31,7 +31,6 @@ func _commit(clip: Dictionary, message: String, selection: Array = [], time := -
 		return
 	studio.push_undo_snapshot()
 	studio.is_playing_clip_preview = false
-	studio.play_clip_btn.text = "▶ Play"
 	studio.active_clip_name = dest
 	if clip.source == "builtin_humanoid":
 		studio.working_manifest.model_3d.get_or_add("hidden_clips", []).erase(dest)

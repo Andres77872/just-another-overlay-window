@@ -401,7 +401,7 @@ func _editing() -> void:
 	var ear_rule: int = studio.working_manifest.triggers.find_custom(func(r): return r.id == "touch_ears")
 	zones.hitboxes_list.item_selected.emit(0)
 	zones.hb_id_edit.text = "nose"
-	zones.hb_id_edit.text_changed.emit("nose")
+	zones.hb_id_edit.text_submitted.emit("nose")
 	check(ear_rule >= 0 and studio.working_manifest.triggers[ear_rule].event.zone_id == "nose","Rename a zone preserves its binding")
 	studio.undo_manifest()
 	check(studio.working_manifest.hitboxes[0].id == "ears", "Undo zone editing")

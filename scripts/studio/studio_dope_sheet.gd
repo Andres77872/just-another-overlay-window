@@ -302,7 +302,7 @@ func _get_row_badge(node_id: String) -> String:
 		if node_id == EXPR_ROW_ID:
 			var exprs: Dictionary = t3d.get("expressions", {}) if (t3d.get("expressions") is Dictionary) else {}
 			if not exprs.is_empty():
-				badge = "😊%d" % exprs.size()
+				badge = "%d" % exprs.size()
 		else:
 			var bones_d: Dictionary = t3d.get("bones", {}) if (t3d.get("bones") is Dictionary) else {}
 			if bones_d.has(node_id) and (bones_d[node_id] is Dictionary):
@@ -320,7 +320,7 @@ func _get_row_badge(node_id: String) -> String:
 		if nt.has("scale"): badge += "S"
 		if nt.has("variant"): badge += "V"
 	if _node_has_impulse(node_id):
-		badge += "⚡"
+		badge += "I"
 	return badge
 
 func _draw() -> void:
@@ -332,8 +332,8 @@ func _draw() -> void:
 	draw_rect(Rect2(0, 0, SIDEBAR_W, size.y), Color(0.10, 0.13, 0.20, 1.0), true)
 	# Ruler background
 	draw_rect(Rect2(0, 0, size.x, RULER_H), Color(0.13, 0.17, 0.26, 1.0), true)
-	var hdr_txt := "3D Tracks" if _is_3d_mode() else "Part / Track"
-	hdr_txt += " · Read-only" if _read_only else " · Right-click to delete"
+	var hdr_txt := "Tracks" if _is_3d_mode() else "Pieces"
+	hdr_txt += " · read-only" if _read_only else " · right-click deletes a key"
 	draw_string(font, Vector2(10, 17), hdr_txt, HORIZONTAL_ALIGNMENT_LEFT, SIDEBAR_W - 14, 10, Color(0.70, 0.82, 0.96))
 
 	# Draw Time Ruler Ticks
@@ -352,7 +352,10 @@ func _draw() -> void:
 		var tx := _time_to_x(t_cur)
 		draw_line(Vector2(tx, RULER_H - 9), Vector2(tx, RULER_H), Color(0.55, 0.68, 0.86), 1.2)
 		draw_line(Vector2(tx, RULER_H), Vector2(tx, size.y), Color(0.16, 0.21, 0.30, 0.6), 1.0)
-		draw_string(font, Vector2(tx + 3, 15), ("%.3fs" if major_step < 0.01 else "%.2fs") % t_cur, HORIZONTAL_ALIGNMENT_LEFT, 52, 10, Color(0.82, 0.90, 1.0))
+		# Right of its mark, clear of the playhead, or left of it at the end.
+		var tick := ("%.3f s" if major_step < 0.01 else "%.2f s") % t_cur
+		var tick_w := font.get_string_size(tick, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x
+		draw_string(font, Vector2(tx + 8 if tx + 8 + tick_w <= size.x else tx - 4 - tick_w, 15), tick, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(0.82, 0.90, 1.0))
 		if t_cur + minor_step < dur:
 			var mx := _time_to_x(t_cur + minor_step)
 			draw_line(Vector2(mx, RULER_H - 5), Vector2(mx, RULER_H), Color(0.38, 0.48, 0.64), 1.0)
@@ -418,6 +421,12 @@ func _draw() -> void:
 	draw_line(Vector2(SIDEBAR_W, 0), Vector2(SIDEBAR_W, size.y), Color(0.26, 0.36, 0.52), 1.5)
 	draw_line(Vector2(0, RULER_H), Vector2(size.x, RULER_H), Color(0.26, 0.36, 0.52), 1.5)
 
+	var last := _last_scroll(rows.size())
+	if last > 0.0:
+		var track := size.y - RULER_H
+		var grip := maxf(18.0, track * track / (rows.size() * ROW_H))
+		draw_rect(Rect2(size.x - 6, RULER_H + (track - grip) * _scroll_y / last, 4, grip), Color(0.45, 0.58, 0.78, 0.7), true)
+
 	# Playhead Needle
 	var px := _time_to_x(playhead_time)
 	if px < SIDEBAR_W or px > size.x:
@@ -427,6 +436,13 @@ func _draw() -> void:
 	])
 	draw_colored_polygon(head_pts, Color(0.98, 0.30, 0.38))
 	draw_line(Vector2(px, 20), Vector2(px, size.y), Color(0.98, 0.30, 0.38, 0.90), 2.0)
+
+func _get_tooltip(at: Vector2) -> String:
+	if at.y <= RULER_H:
+		return "Drag to move through the clip"
+	if at.x < SIDEBAR_W:
+		return "R rotation · P position · S scale" if _is_3d_mode() else "P position · R rotation · S scale · V drawing · I impulse"
+	return ""
 
 func _draw_diamond(c: Vector2, r: float, col: Color) -> void:
 	var pts := PackedVector2Array([

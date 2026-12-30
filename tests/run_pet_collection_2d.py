@@ -26,6 +26,7 @@ POSES = "--poses" in sys.argv
 FIRST_KEY = "--first-key" in sys.argv
 REACTIVE = "--reactive" in sys.argv or RESTS or SIZES or COUNTER or POSES or FIRST_KEY or EXTERNAL_TYPING
 CREATION = "--creation" in sys.argv
+STUDIO_EDITING = "--studio-editing" in sys.argv
 PROTOTYPE = "--prototype" in sys.argv
 GNOME = "--gnome" in sys.argv or PROTOTYPE
 SCENE = "verify_models_3d.gd" if MODELS_3D else "verify_pet_collection_2d.gd"
@@ -35,6 +36,8 @@ elif REACTIVE:
     SCENE = "verify_pet_poses.gd" if POSES else "verify_pet_reactions.gd"
 elif CREATION:
     SCENE = "verify_companion_creation.gd"
+elif STUDIO_EDITING:
+    SCENE = "verify_studio_editing.gd"
 
 
 def run_private():
@@ -244,6 +247,22 @@ class PrivateInput:
             self.key(ord(kind[-1]), 1)
             self.key(ord(kind[-1]), 0)
             self.key(0xFFE3, 0)
+        elif kind == "chords":
+            for chord in request["keys"]:
+                for symbol in chord:
+                    self.key(int(symbol), 1)
+                for symbol in reversed(chord):
+                    self.key(int(symbol), 0)
+        elif kind == "stroke":
+            # Few, distant pointer positions, as in a quick hand movement.
+            # The pointer keeps moving after the button is released.
+            self.move(x, y)
+            self.button(1, 1)
+            for i in range(1, 6):
+                self.move(round(x + (request["end_x"] - x) * i / 5), round(y + (request["end_y"] - y) * i / 5))
+            self.button(1, 0)
+            if "hover_x" in request:
+                self.move(request["hover_x"], request["hover_y"])
         elif kind in ("timeline_drag", "shift_click"):
             self.move(x, y)
             if kind == "shift_click":
@@ -427,7 +446,7 @@ def run_inside():
         if COUNTER or EXTERNAL_TYPING:
             inputs.open_terminal()
         exercise(work, inputs, False)
-        if not any((MODELS_3D, REACTIVE, CREATION, MIMI_IDLE)) and (work / "app/examples_packs/06_mimi_astral.petpack").exists():
+        if not any((MODELS_3D, REACTIVE, CREATION, STUDIO_EDITING, MIMI_IDLE)) and (work / "app/examples_packs/06_mimi_astral.petpack").exists():
             exercise(work, inputs, True)
     finally:
         if inputs.terminal is not None and inputs.terminal.poll() is None:

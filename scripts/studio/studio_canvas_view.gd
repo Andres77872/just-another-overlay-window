@@ -57,6 +57,13 @@ var is_scrubbing_mode := false
 
 var _dragging_gizmo := false
 var _gizmo_moved := false
+## Axes that move, part to select if the press turns out to be a click, and text
+## shown beside the pointer.
+var _drag_axis := Vector2.ONE
+var _click_pick := -1
+var _drag_note := ""
+var _pointer := Vector2.ZERO
+var _hover_idx := -1
 var _drag_position := Vector2.ZERO
 var _drag_rotation := 0.0
 var _drag_scale := Vector2.ONE
@@ -70,6 +77,10 @@ var _orig_rot := 0.0
 var _orig_scale := Vector2.ONE
 var _orig_pivot := Vector2.ZERO
 var _orig_start_angle := 0.0
+var _shown_pos := Vector2.ZERO
+var _shown_rot := 0.0
+var _shown_scale := Vector2.ONE
+var _shown_children := {}
 var _orig_hb_rect := Rect2()
 var _hitbox_inverse := Transform2D.IDENTITY
 var _zone_changed := false
@@ -94,6 +105,9 @@ func _on_window_input(event: InputEvent) -> void:
 			_finish_drag()
 		elif event.button_index in [MOUSE_BUTTON_MIDDLE, MOUSE_BUTTON_RIGHT]:
 			_panning = false
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and _dragging_gizmo:
+		_cancel_drag()
+		get_viewport().set_input_as_handled()
 
 func _finish_drag() -> void:
 	if _dragging_hitbox or _resizing_hitbox:
@@ -102,9 +116,38 @@ func _finish_drag() -> void:
 		_emit_hitbox_rect(true)
 	elif _dragging_gizmo:
 		_dragging_gizmo = false
+		_drag_note = ""
+		_hold_pose(false)
 		if _gizmo_moved:
-			part_transformed.emit(selected_idx, _drag_position, _drag_rotation, _drag_scale, _drag_pivot, true)
 			_gizmo_moved = false
+			part_transformed.emit(selected_idx, _drag_position, _drag_rotation, _drag_scale, _drag_pivot, true)
+		elif _click_pick >= 0 and _click_pick != selected_idx:
+			_select_part(_click_pick)
+		_click_pick = -1
+
+func _cancel_drag() -> void:
+	_dragging_gizmo = false
+	_drag_note = ""
+	_click_pick = -1
+	_gizmo_moved = false
+	var entry: Dictionary = preview_rig.node_entries[preview_rig.manifest.nodes[selected_idx].id]
+	entry.anim_node.position = _shown_pos
+	entry.anim_node.rotation_degrees = _shown_rot
+	entry.anim_node.scale = _shown_scale
+	_place_drawing(entry, _orig_pivot)
+	_hold_pose(false)
+	part_transformed.emit(selected_idx, _orig_pos, _orig_rot, _orig_scale, _orig_pivot, false)
+	gizmo_surface.queue_redraw()
+
+## A playing clip writes the pose on every frame and would undo the drag while
+## it happens.
+func _hold_pose(on: bool) -> void:
+	for target: Node in [preview_rig, preview_behavior]:
+		target.process_mode = Node.PROCESS_MODE_DISABLED if on else Node.PROCESS_MODE_INHERIT
+
+func _select_part(index: int) -> void:
+	selected_idx = index
+	part_selected.emit(index)
 
 func _build_toolbar() -> void:
 	var card := PanelContainer.new()
@@ -121,39 +164,25 @@ func _build_toolbar() -> void:
 	vbox.add_child(bar)
 
 	var defs := [
-		["🖐 Move", ToolMode.MOVE, "Move selected piece (Shortcut: G)"],
-		["🔁 Rotate", ToolMode.ROTATE, "Rotate piece around its pivot (Shortcut: R)"],
-		["⤢ Scale", ToolMode.SCALE, "Scale piece; hold Shift for uniform scaling (Shortcut: S)"],
-		["🎯 Pivot", ToolMode.PIVOT, "Reposition joint without moving the drawing (Shortcut: P)"],
-		["🔲 Zones", ToolMode.HITBOX, "Move/resize hitbox zones (Shortcut: H · Double-click = test)"]
+		["Move", "move", "Move the selected piece (G). Drag an arrow to follow one axis; Esc cancels."],
+		["Rotate", "rotate", "Rotate the piece around its pivot (R)"],
+		["Scale", "scale", "Scale the piece (S). Hold Shift to keep its proportions."],
+		["Pivot", "pivot", "Move the joint without moving the drawing (P)"],
+		["Zones", "zone", "Move and resize the click zones (H). Double-click a zone to test it."]
 	]
-	for d in defs:
-		var b := Button.new()
-		b.text = str(d[0])
+	for i in defs.size():
+		var b := StudioTheme.add_button(bar, defs[i][0], set_tool_mode.bind(i), defs[i][1], defs[i][2])
 		b.toggle_mode = true
 		b.focus_mode = Control.FOCUS_NONE
-		b.tooltip_text = str(d[2])
-		var mode_val: int = int(d[1])
-		b.button_pressed = (mode_val == tool_mode)
-		b.pressed.connect(func() -> void: set_tool_mode(mode_val))
-		bar.add_child(b)
+		b.button_pressed = i == tool_mode
 		_tool_btns.append(b)
 
-	var sp1 := Control.new()
-	sp1.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar.add_child(sp1)
-
-	_auto_key_btn = Button.new()
-	_auto_key_btn.text = "● Auto-Key"
+	StudioTheme.add_spacer(bar)
+	_auto_key_btn = StudioTheme.add_button(bar, "Auto-key", Callable(), "record", "On: moving a piece while a clip is paused saves a keyframe at the current time.\nOff: it changes the piece itself, in every clip.", "record")
 	_auto_key_btn.toggle_mode = true
 	_auto_key_btn.focus_mode = Control.FOCUS_NONE
 	_auto_key_btn.button_pressed = auto_keyframe
-	_auto_key_btn.tooltip_text = "When active, transforms in the canvas automatically record a keyframe ◆ at the current time t"
-	StudioTheme.style_button(_auto_key_btn, "record")
-	_auto_key_btn.toggled.connect(func(on: bool) -> void:
-		auto_keyframe = on
-	)
-	bar.add_child(_auto_key_btn)
+	_auto_key_btn.toggled.connect(func(on: bool) -> void: auto_keyframe = on)
 
 	# Factory art opens unobstructed. Guides and editor settings survive
 	# switching between a protected original and an editable copy.
@@ -181,7 +210,7 @@ func _build_toolbar() -> void:
 	var b_bones := CheckBox.new()
 	b_bones.text = "Bones"
 	b_bones.button_pressed = show_bones
-	b_bones.tooltip_text = "Show bones and joints of the rig"
+	b_bones.tooltip_text = "Show the joints and how the pieces hang from each other"
 	b_bones.toggled.connect(func(on: bool) -> void:
 		show_bones = on
 		gizmo_surface.queue_redraw()
@@ -189,9 +218,9 @@ func _build_toolbar() -> void:
 	bar2.add_child(b_bones)
 
 	var b_onion := CheckBox.new()
-	b_onion.text = "Onion Skin"
+	b_onion.text = "Onion skin"
 	b_onion.button_pressed = show_onion_skin
-	b_onion.tooltip_text = "Show front silhouette (cyan) and back silhouette (amber) while editing poses"
+	b_onion.tooltip_text = "Show the poses just before (cyan) and just after (amber) the current time"
 	b_onion.toggled.connect(func(on: bool) -> void:
 		show_onion_skin = on
 		_update_onion_visibility()
@@ -201,7 +230,7 @@ func _build_toolbar() -> void:
 	var b_poly := CheckBox.new()
 	b_poly.text = "Silhouette"
 	b_poly.button_pressed = show_passthrough_poly
-	b_poly.tooltip_text = "Show the real alpha polygon where the mouse interacts (the outside lets through clicks on Linux)"
+	b_poly.tooltip_text = "Show the area that receives the mouse on the desktop. Clicks outside go to the window behind."
 	b_poly.toggled.connect(func(on: bool) -> void:
 		show_passthrough_poly = on
 		gizmo_surface.queue_redraw()
@@ -209,41 +238,23 @@ func _build_toolbar() -> void:
 	bar2.add_child(b_poly)
 
 	var b_hb := CheckBox.new()
-	b_hb.text = "Click Zones"
+	b_hb.text = "Click zones"
 	b_hb.button_pressed = show_hitboxes
-	b_hb.tooltip_text = "Show interactive hitbox areas over the pet (double-click to trigger)"
+	b_hb.tooltip_text = "Show the click zones. Double-click one to test it."
 	b_hb.toggled.connect(func(on: bool) -> void:
 		show_hitboxes = on
 		gizmo_surface.queue_redraw()
 	)
 	bar2.add_child(b_hb)
 
-	var sp2 := Control.new()
-	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	bar2.add_child(sp2)
+	StudioTheme.add_spacer(bar2)
+	_zoom_lbl = StudioTheme.add_label(bar2, "100%", StudioTheme.TEXT_MUTED)
+	_add_fit_button(bar2)
+	StudioTheme.add_spacer(_preview_tools)
+	_add_fit_button(_preview_tools)
 
-	var reset_view_btn := Button.new()
-	reset_view_btn.text = "⌖ Frame"
-	reset_view_btn.tooltip_text = "Center and frame the character in the viewer (click middle/right to pan, scroll to zoom)"
-	StudioTheme.style_button(reset_view_btn, "ghost")
-	reset_view_btn.pressed.connect(reset_camera)
-	bar2.add_child(reset_view_btn)
-
-	_zoom_lbl = Label.new()
-	_zoom_lbl.text = "100%"
-	_zoom_lbl.custom_minimum_size = Vector2(40, 0)
-	_zoom_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-	_zoom_lbl.add_theme_font_size_override("font_size", 11)
-	_zoom_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
-	bar2.add_child(_zoom_lbl)
-	var pad := Control.new()
-	pad.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_preview_tools.add_child(pad)
-	var center := Button.new()
-	center.text = "⌖ Frame"
-	StudioTheme.style_button(center,"ghost")
-	center.pressed.connect(reset_camera)
-	_preview_tools.add_child(center)
+func _add_fit_button(parent: Control) -> void:
+	StudioTheme.add_button(parent, "Fit", reset_camera, "frame", "Center the pet in the view. The wheel zooms; drag with the middle or right button to move.", "ghost")
 
 func _preview_layers(on: bool) -> void:
 	for target in [preview_rig,onion_prev_rig,onion_next_rig]:
@@ -311,6 +322,7 @@ func _build_viewport_stage() -> void:
 	gizmo_surface.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	gizmo_surface.mouse_filter = Control.MOUSE_FILTER_STOP
 	gizmo_surface.mouse_exited.connect(func() -> void:
+		_hover_idx = -1
 		preview_behavior.on_pet_pointer_moved(Vector2.ZERO, false)
 	)
 	stack.add_child(gizmo_surface)
@@ -348,6 +360,8 @@ func load_rig_data(manifest: Dictionary, textures: Dictionary, preserve_camera: 
 	_dragging_gizmo = false
 	_dragging_hitbox = false
 	_resizing_hitbox = false
+	_hover_idx = -1
+	_hold_pose(false)
 	preview_rig.build_from_manifest(manifest, textures)
 	onion_prev_rig.build_from_manifest(manifest, textures)
 	onion_next_rig.build_from_manifest(manifest, textures)
@@ -437,13 +451,14 @@ func _draw_gizmos(surf: Control) -> void:
 	var frame_rect := Rect2(tl, br - tl)
 	surf.draw_rect(frame_rect, Color(0.08, 0.13, 0.21, 0.32), true)
 	surf.draw_rect(frame_rect, Color(0.22, 0.74, 0.97, 0.42), false, 1.2)
-	surf.draw_string(ThemeDB.fallback_font, Vector2(tl.x + 6.0, br.y - 6.0), "%d×%d px" % [int(csz.x), int(csz.y)], HORIZONTAL_ALIGNMENT_LEFT, maxf(60.0, frame_rect.size.x - 12.0), 10, Color(0.48, 0.76, 0.96, 0.68))
+	surf.draw_string(ThemeDB.fallback_font, Vector2(tl.x + 6.0, br.y - 6.0), "%d × %d px" % [int(csz.x), int(csz.y)], HORIZONTAL_ALIGNMENT_LEFT, maxf(60.0, frame_rect.size.x - 12.0), 10, Color(0.48, 0.76, 0.96, 0.68))
 
-	# Live Mode Badge inside viewport top-left
-	var badge_txt := ("● %s (%s · %.2fs)" % ["VIEW" if read_only else "EDIT POSE", active_clip_for_onion, active_scrub_time]) if is_scrubbing_mode else "● LIVE REACTIVE"
-	var badge_col := StudioTheme.ACCENT_AMBER if is_scrubbing_mode else StudioTheme.ACCENT_EMERALD
-	surf.draw_rect(Rect2(Vector2(8, 8), Vector2(210 if is_scrubbing_mode else 138, 20)), Color(0.05, 0.08, 0.14, 0.82), true)
-	surf.draw_string(ThemeDB.fallback_font, Vector2(14, 22), badge_txt, HORIZONTAL_ALIGNMENT_LEFT, 200, 10, badge_col)
+	var badge := "Live preview"
+	if is_scrubbing_mode:
+		badge = "%s · %.2f s" % [active_clip_for_onion, active_scrub_time]
+		if not read_only:
+			badge = ("Editing pose  " if auto_keyframe else "Editing piece, seen at  ") + badge
+	_draw_tag(surf, Vector2(8, 8), badge, StudioTheme.ACCENT_AMBER if is_scrubbing_mode else StudioTheme.ACCENT_EMERALD)
 
 	var roff: Array = preview_rig.manifest.get("root_offset", [160.0, 210.0])
 	var rpt := pet_to_view(Vector2(float(roff[0]), float(roff[1])))
@@ -510,20 +525,7 @@ func _draw_gizmos(surf: Control) -> void:
 			var svis: Node2D = sentry["visual"]
 			var origin := sanim.global_position
 
-			if svis is Sprite2D and (svis as Sprite2D).texture != null:
-				var spr := svis as Sprite2D
-				var fsz := Vector2(spr.texture.get_width() / float(maxi(1, spr.hframes)), spr.texture.get_height() / float(maxi(1, spr.vframes)))
-				var h := fsz * 0.5
-				var xf := spr.global_transform
-				var box := PackedVector2Array([
-					xf * (Vector2(-h.x, -h.y) + spr.offset),
-					xf * (Vector2(h.x, -h.y) + spr.offset),
-					xf * (Vector2(h.x, h.y) + spr.offset),
-					xf * (Vector2(-h.x, h.y) + spr.offset),
-					xf * (Vector2(-h.x, -h.y) + spr.offset)
-				])
-				surf.draw_polyline(box, Color(1.0, 0.86, 0.28, 0.88), 1.5, true)
-
+			_draw_part_box(surf, svis, Color(1.0, 0.86, 0.28, 0.88), 1.5)
 			match tool_mode:
 				ToolMode.MOVE:
 					surf.draw_line(origin, origin + Vector2(36, 0), Color(1.0, 0.36, 0.42), 2.5)
@@ -544,6 +546,27 @@ func _draw_gizmos(surf: Control) -> void:
 					surf.draw_line(origin + Vector2(0, -16), origin + Vector2(0, 16), StudioTheme.ACCENT_MAGENTA, 1.8)
 				_:
 					pass
+
+	if _hover_idx >= 0 and _hover_idx < nodes.size() and _hover_idx != selected_idx and not _dragging_gizmo:
+		_draw_part_box(surf, preview_rig.node_entries[nodes[_hover_idx].id].visual, Color(1, 1, 1, 0.45), 1.0)
+		_draw_tag(surf, _pointer + Vector2(14, 14), str(nodes[_hover_idx].id), Color.WHITE)
+	if not _drag_note.is_empty():
+		_draw_tag(surf, _pointer + Vector2(16, -30), _drag_note, StudioTheme.ACCENT_AMBER)
+
+func _draw_tag(surf: Control, at: Vector2, text: String, tint: Color) -> void:
+	var font := surf.get_theme_default_font()
+	var width := font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11).x + 14.0
+	at.x = clampf(at.x, 4.0, maxf(4.0, surf.size.x - width - 4.0))
+	at.y = clampf(at.y, 4.0, maxf(4.0, surf.size.y - 24.0))
+	surf.draw_rect(Rect2(at, Vector2(width, 20)), Color(0.05, 0.08, 0.14, 0.88), true)
+	surf.draw_string(font, at + Vector2(7, 14), text, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, tint)
+
+func _draw_part_box(surf: Control, visual: Node2D, tint: Color, width: float) -> void:
+	if not (visual is Sprite2D) or visual.texture == null:
+		return
+	var area: Rect2 = visual.get_rect()
+	var corners := PackedVector2Array([area.position, Vector2(area.end.x, area.position.y), area.end, Vector2(area.position.x, area.end.y), area.position])
+	surf.draw_polyline(visual.global_transform * corners, tint, width, true)
 
 func _draw_bone_wedge(surf: Control, a: Vector2, b: Vector2, highlighted: bool) -> void:
 	var diff := b - a
@@ -590,6 +613,7 @@ func _handle_canvas_input(event: InputEvent) -> void:
 
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
+		_pointer = mm.position
 		if preview_behavior != null and not is_scrubbing_mode and (read_only or tool_mode != ToolMode.HITBOX):
 			preview_behavior.on_pet_pointer_moved(mm.position, true)
 		if _panning:
@@ -599,7 +623,12 @@ func _handle_canvas_input(event: InputEvent) -> void:
 		elif _dragging_hitbox or _resizing_hitbox:
 			_update_hitbox_drag(mm.position)
 		elif _dragging_gizmo:
-			_update_gizmo_drag(mm.position)
+			# A press that shakes a little is still a click.
+			if _gizmo_moved or mm.position.distance_to(_drag_start_mouse) >= 3.0:
+				_update_gizmo_drag(mm.position)
+		else:
+			_hover_idx = _pick_node_at(mm.position) if not read_only and not zones_workspace and tool_mode != ToolMode.HITBOX else -1
+			gizmo_surface.mouse_default_cursor_shape = CURSOR_MOVE if _hover_idx >= 0 and tool_mode == ToolMode.MOVE else CURSOR_ARROW
 
 func _zoom_at(cursor: Vector2, factor: float) -> void:
 	_auto_fit = false
@@ -610,96 +639,122 @@ func _zoom_at(cursor: Vector2, factor: float) -> void:
 
 func _begin_left_interaction(mpos: Vector2) -> void:
 	var nodes: Array = preview_rig.manifest.get("nodes", [])
-	var near_current := false
-	if selected_idx >= 0 and selected_idx < nodes.size():
-		var cur_id := str(nodes[selected_idx]["id"])
-		if preview_rig.node_entries.has(cur_id):
-			var cur_origin: Vector2 = (preview_rig.node_entries[cur_id]["anim_node"] as Node2D).global_position
-			if cur_origin.distance_to(mpos) <= 46.0:
-				near_current = true
-
-	if not near_current:
-		var hit := _pick_node_at(mpos)
-		if hit >= 0 and hit != selected_idx:
-			selected_idx = hit
-			part_selected.emit(selected_idx)
-
-	if selected_idx < 0 or selected_idx >= nodes.size():
-		return
+	var top := _pick_node_at(mpos)
+	_drag_axis = _grabbed_axis(mpos)
+	_click_pick = -1
+	if _drag_axis == Vector2.ZERO:
+		# Drag the selected part even when another one covers it, as happens
+		# after choosing it in the list. Without movement it is a click, and
+		# the part on top gets selected.
+		if _is_drawn_at(selected_idx, mpos):
+			_click_pick = top
+		elif top >= 0:
+			_select_part(top)
+		else:
+			return
+		_drag_axis = Vector2.ONE
 
 	var nd: Dictionary = nodes[selected_idx]
-	var nid := str(nd["id"])
-	if not preview_rig.node_entries.has(nid):
-		return
-	var anim_n: Node2D = preview_rig.node_entries[nid]["anim_node"]
+	var anim_n: Node2D = preview_rig.node_entries[str(nd["id"])]["anim_node"]
 	_dragging_gizmo = true
 	_gizmo_moved = false
 	_drag_start_mouse = mpos
-	_orig_pos = anim_n.position
-	_orig_rot = anim_n.rotation_degrees
-	_orig_scale = anim_n.scale
+	_shown_pos = anim_n.position
+	_shown_rot = anim_n.rotation_degrees
+	_shown_scale = anim_n.scale
+	_shown_children.clear()
+	for child in nodes:
+		if child.get("parent_id") == nd.id and preview_rig.node_entries.has(child.id):
+			var joint: Node2D = preview_rig.node_entries[child.id].anim_node
+			_shown_children[joint] = joint.position
 	_orig_pivot = Vector2(float(nd["pivot"][0]), float(nd["pivot"][1]))
 	_orig_start_angle = (mpos - anim_n.global_position).angle()
+	if is_scrubbing_mode and auto_keyframe:
+		_orig_pos = _shown_pos
+		_orig_rot = _shown_rot
+		_orig_scale = _shown_scale
+	else:
+		# The change belongs to the part. Its stored pose is the starting
+		# point, not the frame of a clip that happens to be on screen.
+		_orig_pos = Vector2(nd.position[0], nd.position[1])
+		_orig_rot = float(nd.rotation_deg)
+		_orig_scale = Vector2(nd.scale[0], nd.scale[1])
+	_hold_pose(true)
+
+## Direction of the handle under the pointer. Vector2.ONE is the center or the
+## ring, and Vector2.ZERO means that no handle was pressed.
+func _grabbed_axis(at: Vector2) -> Vector2:
+	var nodes: Array = preview_rig.manifest.get("nodes", [])
+	if selected_idx < 0 or selected_idx >= nodes.size() or not preview_rig.node_entries.has(nodes[selected_idx].id):
+		return Vector2.ZERO
+	var from: Vector2 = at - preview_rig.node_entries[nodes[selected_idx].id].anim_node.global_position
+	if from.length() <= 12.0 or (tool_mode == ToolMode.ROTATE and absf(from.length() - 42.0) <= 8.0):
+		return Vector2.ONE
+	if tool_mode in [ToolMode.MOVE, ToolMode.SCALE]:
+		if absf(from.y) <= 7.0 and from.x > 0.0 and from.x <= 46.0:
+			return Vector2.RIGHT
+		if absf(from.x) <= 7.0 and from.y < 0.0 and from.y >= -46.0:
+			return Vector2.DOWN
+	return Vector2.ZERO
 
 func _update_gizmo_drag(mpos: Vector2) -> void:
 	var nodes: Array = preview_rig.manifest.get("nodes", [])
 	if selected_idx < 0 or selected_idx >= nodes.size():
 		return
-	var nd: Dictionary = nodes[selected_idx]
-	var nid := str(nd["id"])
-	if not preview_rig.node_entries.has(nid):
-		return
-	var entry: Dictionary = preview_rig.node_entries[nid]
+	var entry: Dictionary = preview_rig.node_entries[str(nodes[selected_idx]["id"])]
 	var anim_n: Node2D = entry["anim_node"]
-	var vis: Node2D = entry["visual"]
-	var parent_n := anim_n.get_parent() as Node2D
-
-	var new_pos := anim_n.position
-	var new_rot := anim_n.rotation_degrees
-	var new_scl := anim_n.scale
-	var new_piv := _orig_pivot
+	var to_parent := (anim_n.get_parent() as Node2D).global_transform.affine_inverse()
+	_drag_position = _orig_pos
+	_drag_rotation = _orig_rot
+	_drag_scale = _orig_scale
+	_drag_pivot = _orig_pivot
 
 	match tool_mode:
 		ToolMode.MOVE:
-			var delta_screen := mpos - _drag_start_mouse
-			var inv_basis := parent_n.global_transform.affine_inverse().basis_xform(delta_screen)
-			new_pos = (_orig_pos + inv_basis).snapped(Vector2(0.5, 0.5))
-			anim_n.position = new_pos
+			_drag_position = (_orig_pos + to_parent.basis_xform((mpos - _drag_start_mouse) * _drag_axis)).snapped(Vector2(0.5, 0.5))
+			_drag_note = "x %.1f  y %.1f" % [_drag_position.x, _drag_position.y]
 		ToolMode.ROTATE:
-			var cur_ang := (mpos - anim_n.global_position).angle()
-			var d_deg := rad_to_deg(angle_difference(_orig_start_angle, cur_ang))
-			new_rot = snappedf(_orig_rot + d_deg, 0.5)
-			anim_n.rotation_degrees = new_rot
+			var turn := rad_to_deg(angle_difference(_orig_start_angle, (mpos - anim_n.global_position).angle()))
+			_drag_rotation = snappedf(_orig_rot + turn, 0.5)
+			_drag_note = "%.1f°" % _drag_rotation
 		ToolMode.SCALE:
-			var d := (mpos - _drag_start_mouse) / maxf(20.0, 65.0 * zoom)
+			var grow := (mpos - _drag_start_mouse) / maxf(20.0, 65.0 * zoom) * Vector2(1, -1) * _drag_axis
+			# A mirrored part has a negative scale. Resize it and keep it mirrored.
+			var facing := Vector2(-1 if _orig_scale.x < 0 else 1, -1 if _orig_scale.y < 0 else 1)
+			var extent := _orig_scale.abs()
 			if Input.is_key_pressed(KEY_SHIFT):
-				var u := (d.x - d.y) * 0.5
-				new_scl = Vector2(clampf(_orig_scale.x + u, 0.1, 4.0), clampf(_orig_scale.y + u, 0.1, 4.0))
+				extent *= maxf(0.05, 1.0 + (grow.x + grow.y) * (0.5 if _drag_axis == Vector2.ONE else 1.0))
 			else:
-				new_scl = Vector2(clampf(_orig_scale.x + d.x, 0.1, 4.0), clampf(_orig_scale.y - d.y, 0.1, 4.0))
-			new_scl = new_scl.snapped(Vector2(0.02, 0.02))
-			anim_n.scale = new_scl
+				extent += grow
+			_drag_scale = extent.snapped(Vector2(0.02, 0.02)).clamp(Vector2(0.1, 0.1), Vector2(4, 4)) * facing
+			_drag_note = "%.2f × %.2f" % [_drag_scale.x, _drag_scale.y]
 		ToolMode.PIVOT:
-			var delta_screen := mpos - _drag_start_mouse
-			var local_delta := anim_n.global_transform.affine_inverse().basis_xform(delta_screen)
-			new_piv = (_orig_pivot + local_delta).snapped(Vector2(0.5, 0.5))
-			var parent_delta := parent_n.global_transform.affine_inverse().basis_xform(delta_screen)
-			new_pos = (_orig_pos + parent_delta).snapped(Vector2(0.5, 0.5))
-			anim_n.position = new_pos
-			if vis is Sprite2D:
-				(vis as Sprite2D).offset = -new_piv
-			else:
-				vis.position = -new_piv
-		_:
-			pass
+			var shift := anim_n.global_transform.affine_inverse().basis_xform(mpos - _drag_start_mouse)
+			_drag_pivot = (_orig_pivot + shift).snapped(Vector2(0.5, 0.5))
+			_drag_note = "pivot x %.1f  y %.1f" % [_drag_pivot.x, _drag_pivot.y]
 
+	# On screen, apply the same change to the pose the author is looking at.
+	if tool_mode == ToolMode.PIVOT:
+		anim_n.position = _shown_pos + anim_n.transform.basis_xform(_drag_pivot - _orig_pivot)
+		_place_drawing(entry, _drag_pivot)
+	else:
+		anim_n.position = _shown_pos + _drag_position - _orig_pos
+		anim_n.rotation_degrees = _shown_rot + _drag_rotation - _orig_rot
+		for axis in 2:
+			anim_n.scale[axis] = _drag_scale[axis] if is_zero_approx(_orig_scale[axis]) else _shown_scale[axis] * _drag_scale[axis] / _orig_scale[axis]
 	_gizmo_moved = true
-	_drag_position = new_pos
-	_drag_rotation = new_rot
-	_drag_scale = new_scl
-	_drag_pivot = new_piv
-	part_transformed.emit(selected_idx, new_pos, new_rot, new_scl, new_piv, false)
+	part_transformed.emit(selected_idx, _drag_position, _drag_rotation, _drag_scale, _drag_pivot, false)
 	gizmo_surface.queue_redraw()
+
+## Puts the drawing and the parts hanging from it where the pivot leaves them.
+func _place_drawing(entry: Dictionary, pivot: Vector2) -> void:
+	var visual: Node2D = entry.visual
+	if visual is Sprite2D:
+		visual.offset = -pivot * float(entry.def.get("pixels_per_unit", 1.0))
+	else:
+		visual.position = -pivot
+	for joint: Node2D in _shown_children:
+		joint.position = _shown_children[joint] - (pivot - _orig_pivot)
 
 func _begin_hitbox_interaction(mpos: Vector2) -> void:
 	if preview_rig.rig_root == null:
@@ -756,28 +811,40 @@ func _emit_hitbox_rect(committed: bool) -> void:
 		hitbox_edited.emit(selected_hitbox_idx, PetSchema.Zone2D.bounds(hbs[selected_hitbox_idx]), committed)
 	_zone_changed = false
 
-func _pick_node_at(screen_pt: Vector2) -> int:
+## The part drawn on top at this point, by its visible pixels.
+func _pick_node_at(at: Vector2) -> int:
+	var best := -1
+	var best_z := 0
+	var best_joint: Node2D
 	var nodes: Array = preview_rig.manifest.get("nodes", [])
-	var best_idx := -1
-	var best_z := -99999
-	for i in range(nodes.size()):
-		var nd: Dictionary = nodes[i]
-		var nid := str(nd["id"])
-		if not preview_rig.node_entries.has(nid):
+	for i in nodes.size():
+		if not _is_drawn_at(i, at):
 			continue
-		var entry: Dictionary = preview_rig.node_entries[nid]
-		var vis: Node2D = entry["visual"]
-		var z := int(nd.get("z_index", 0))
-		if vis is Sprite2D and (vis as Sprite2D).texture != null:
-			var spr := vis as Sprite2D
-			var fsz := Vector2(spr.texture.get_width() / float(maxi(1, spr.hframes)), spr.texture.get_height() / float(maxi(1, spr.vframes)))
-			var local_pt := spr.global_transform.affine_inverse() * screen_pt - spr.offset
-			if Rect2(-fsz * 0.5, fsz).grow(4.0).has_point(local_pt) and z >= best_z:
-				best_z = z
-				best_idx = i
-		else:
-			var anim_n: Node2D = entry["anim_node"]
-			if anim_n.global_position.distance_to(screen_pt) <= 16.0 and z >= best_z:
-				best_z = z
-				best_idx = i
-	return best_idx
+		var joint: Node2D = preview_rig.node_entries[nodes[i].id].anim_node
+		var z := 0
+		var up: Node = joint
+		while up is Node2D and up != preview_rig:
+			z += up.z_index
+			up = up.get_parent()
+		if best < 0 or z > best_z or (z == best_z and best_joint.is_greater_than(joint)):
+			best = i
+			best_z = z
+			best_joint = joint
+	return best
+
+func _is_drawn_at(index: int, at: Vector2) -> bool:
+	var nodes: Array = preview_rig.manifest.get("nodes", [])
+	if index < 0 or index >= nodes.size() or not preview_rig.node_entries.has(nodes[index].id):
+		return false
+	var entry: Dictionary = preview_rig.node_entries[nodes[index].id]
+	if not (entry.visual is Sprite2D) or entry.visual.texture == null:
+		return entry.anim_node.global_position.distance_to(at) <= 16.0
+	var sprite: Sprite2D = entry.visual
+	if not sprite.is_visible_in_tree() or is_zero_approx(sprite.global_transform.determinant()):
+		return false
+	# A few points around the pointer, so thin lines are not hard to hit.
+	var to_sprite := sprite.global_transform.affine_inverse()
+	for near in [Vector2.ZERO, Vector2(4, 0), Vector2(-4, 0), Vector2(0, 4), Vector2(0, -4)]:
+		if sprite.is_pixel_opaque(to_sprite * (at + near)):
+			return true
+	return false

@@ -140,8 +140,12 @@ func _start_uds_server(sock_path: String) -> Dictionary:
 	if err != OK:
 		return {"ok": false, "error": "UDSServer.listen failed (code %d) in %s" % [err, sock_path]}
 
-	# Restrict UNIX socket permissions strictly to owner (0600 -> rw-------)
-	OS.execute("chmod", PackedStringArray(["0600", sock_path]), [], false)
+	# Owner only (0600). A direct call leaves no visible gap: starting chmod as
+	# a program kept the new socket at 0775 for a few milliseconds.
+	if FileAccess.set_unix_permissions(sock_path, FileAccess.UNIX_READ_OWNER | FileAccess.UNIX_WRITE_OWNER) != OK:
+		_server.stop()
+		DirAccess.remove_absolute(sock_path)
+		return {"ok": false, "error": "Could not make the MCP socket private: " + sock_path}
 	_active_socket_path = sock_path
 	return {"ok": true, "socket_path": sock_path}
 

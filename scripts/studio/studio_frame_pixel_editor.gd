@@ -7,6 +7,7 @@ signal request_unpack_strips_to_native()
 signal frame_error(message: String)
 signal drafts_changed()
 
+const ManifestEdits := preload("res://scripts/studio/pet_manifest_edits.gd")
 const PixelDrafts := preload("res://scripts/studio/pixel_drafts.gd")
 const HISTORY_BUDGET := 32 * 1024 * 1024 # Limit raw pixel snapshots, keeping the last stroke.
 var drafts := PixelDrafts.new()
@@ -15,6 +16,18 @@ var _save_cell_btn: Button
 var _revert_btn: Button
 
 enum PixelTool { PENCIL, ERASER, BUCKET, EYEDROPPER }
+## Name, icon, key and help of each tool, in PixelTool order.
+const TOOLS := [
+	["Pencil", "brush", KEY_B, "Draw (B). Shift+click draws a line from the last point."],
+	["Eraser", "eraser", KEY_E, "Erase to transparent (E). Shift+click erases a line from the last point."],
+	["Fill", "bucket", KEY_G, "Fill the connected area of one color (G)"],
+	["Pick color", "dropper", KEY_I, "Take a color from the drawing (I, or right-click with any tool)"],
+]
+const NUDGES := {KEY_LEFT: Vector2i.LEFT, KEY_UP: Vector2i.UP, KEY_DOWN: Vector2i.DOWN, KEY_RIGHT: Vector2i.RIGHT}
+const MAX_BRUSH := 16
+const MAX_ZOOM := 32.0
+const CANVAS_MARGIN := 18.0
+const SWATCHES := 24
 
 class PixelCanvas extends Control:
 	var editor: StudioFramePixelEditor
@@ -53,6 +66,10 @@ var _undo_stack: Array[PackedByteArray] = []
 var _redo_stack: Array[PackedByteArray] = []
 var _painting := false
 var _hover_px := Vector2i(-1, -1)
+var _last_px := Vector2i(-1, -1)
+var _checker: ImageTexture
+var _auto_fit := true
+var _zoom_anchor := []
 
 var node_opt: OptionButton
 var variant_opt: OptionButton
@@ -65,238 +82,238 @@ var zoom_slider: HSlider
 var coords_lbl: Label
 var swatch_grid: GridContainer
 var px_canvas: PixelCanvas
+var _scroll: ScrollContainer
+var _undo_btn: Button
+var _redo_btn: Button
+var _edit_controls: Array[Control] = []
 var _tool_btns: Array[Button] = []
 
 func _init() -> void:
-	split_offset = 0
 	_build_ui()
 
+func _ready() -> void:
+	# X11 can move focus on the first press, and then the release reaches the
+	# window but not the canvas. Without this the stroke never ends.
+	get_window().window_input.connect(func(event: InputEvent) -> void:
+		if event is InputEventMouseButton and not event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+			_end_stroke())
+
+func _end_stroke() -> void:
+	if not _painting:
+		return
+	_painting = false
+	if work_img and not _undo_stack.is_empty() and _undo_stack[-1] == work_img.get_data():
+		_undo_stack.pop_back() # Nothing was drawn.
+		_undo_btn.disabled = _undo_stack.is_empty()
+
 func bind_pet_context(pid: String, m: Dictionary, tex_map: Dictionary, node_idx: int = 0) -> void:
+	var same_place := pid == pet_id and node_idx == selected_node_idx
+	var open_variant := selected_variant_name if same_place else ""
 	pet_id = pid
 	manifest = {} if PetPackIO.is_builtin_pet(pid) else m
 	textures = tex_map
 	selected_node_idx = clampi(node_idx, 0, maxi(0, (manifest.get("nodes", []) as Array).size() - 1))
-	_refresh_node_and_variant_lists()
+	_refresh_node_and_variant_lists(open_variant)
+
+## Keys of this workspace. True when the key was used.
+func handle_key(key: InputEventKey) -> bool:
+	if work_img == null:
+		return false
+	for i in TOOLS.size():
+		if key.keycode == TOOLS[i][2]:
+			_set_pixel_tool(i)
+			return true
+	if NUDGES.has(key.keycode):
+		nudge_pixels(NUDGES[key.keycode])
+	elif key.keycode in [KEY_BRACKETLEFT, KEY_BRACKETRIGHT]:
+		brush_spin.value += 1 if key.keycode == KEY_BRACKETRIGHT else -1
+	elif key.keycode in [KEY_COMMA, KEY_PERIOD]:
+		frame_spin.value += 1 if key.keycode == KEY_PERIOD else -1
+	elif key.keycode in [KEY_EQUAL, KEY_PLUS, KEY_KP_ADD]:
+		_zoom_by(1)
+	elif key.keycode in [KEY_MINUS, KEY_KP_SUBTRACT]:
+		_zoom_by(-1)
+	elif key.keycode == KEY_0:
+		_fit_zoom()
+	else:
+		return false
+	return true
 
 func _build_ui() -> void:
-	# LEFT TOOLS & PALETTE CARD
-	var left := StudioTheme.make_card(self, "Pixel and Color Palette Tools", StudioTheme.ACCENT_CYAN)
-	left.get_parent().custom_minimum_size = Vector2(275, 0)
+	var left := StudioTheme.make_card(self, "Drawing", StudioTheme.ACCENT_CYAN)
+	left.get_parent().custom_minimum_size.x = 264
+	left.get_parent().size_flags_horizontal = Control.SIZE_FILL
 
-	node_opt = OptionButton.new()
+	node_opt = _make_picker(left, "Piece")
 	node_opt.item_selected.connect(func(idx: int) -> void:
 		selected_node_idx = idx
-		_refresh_variants_for_node()
-	)
-	left.add_child(node_opt)
-
-	variant_opt = OptionButton.new()
+		_refresh_variants_for_node())
+	variant_opt = _make_picker(left, "Drawing")
 	variant_opt.item_selected.connect(func(idx: int) -> void:
 		selected_variant_name = str(variant_opt.get_item_metadata(idx))
-		_load_selected_variant_image()
-	)
-	left.add_child(variant_opt)
+		_load_selected_variant_image())
 
-	var frame_row := HBoxContainer.new()
-	left.add_child(frame_row)
-	frame_label = Label.new()
+	var frame_row := _row(left, 4)
+	frame_row.visible = false
+	frame_label = StudioTheme.add_label(frame_row, "")
 	frame_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	frame_row.add_child(frame_label)
-	_add_btn(frame_row, "‹", func() -> void: frame_spin.value -= 1)
-	frame_spin = SpinBox.new()
-	frame_spin.min_value = 1
-	frame_spin.max_value = 1
-	frame_spin.step = 1
+	StudioTheme.add_button(frame_row, "", func() -> void: frame_spin.value -= 1, "left", "Previous frame (,)")
+	frame_spin = StudioTheme.make_spin(1, 1, 1)
+	frame_spin.size_flags_horizontal = Control.SIZE_FILL
+	frame_spin.accessibility_name = "Frame"
 	frame_spin.value_changed.connect(func(_value: float) -> void: _load_selected_variant_image(false))
 	frame_row.add_child(frame_spin)
-	_add_btn(frame_row, "›", func() -> void: frame_spin.value += 1)
-	frame_row.visible = false
+	StudioTheme.add_button(frame_row, "", func() -> void: frame_spin.value += 1, "right", "Next frame (.)")
 
-	unpack_banner_btn = Button.new()
-	unpack_banner_btn.text = "✂ Split Strip into Individual Frames"
+	unpack_banner_btn = StudioTheme.add_button(left, "Split strips into frames", request_unpack_strips_to_native.emit, "film", "Save each cell of this pet's strips as its own PNG, so every frame can be moved on the timeline")
 	unpack_banner_btn.visible = false
-	StudioTheme.style_button(unpack_banner_btn, "primary")
-	unpack_banner_btn.pressed.connect(func() -> void: request_unpack_strips_to_native.emit())
-	left.add_child(unpack_banner_btn)
 
-	# Tools 2x2
-	var tgrid := GridContainer.new()
-	tgrid.columns = 2
-	tgrid.add_theme_constant_override("h_separation", 6)
-	tgrid.add_theme_constant_override("v_separation", 6)
-	left.add_child(tgrid)
-
-	var tdefs := [
-		["✏ Pencil", PixelTool.PENCIL],
-		["🧽 Eraser", PixelTool.ERASER],
-		["🪣 Fill", PixelTool.BUCKET],
-		["💧 Dropper", PixelTool.EYEDROPPER]
-	]
-	for td in tdefs:
-		var b := Button.new()
-		b.text = str(td[0])
+	var tools := GridContainer.new()
+	tools.columns = 2
+	left.add_child(tools)
+	for i in TOOLS.size():
+		var b := StudioTheme.add_button(tools, TOOLS[i][0], _set_pixel_tool.bind(i), TOOLS[i][1], TOOLS[i][3])
 		b.toggle_mode = true
-		b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var tv := int(td[1])
-		b.button_pressed = (tv == current_tool)
-		b.pressed.connect(func() -> void: _set_pixel_tool(tv))
-		tgrid.add_child(b)
+		b.button_pressed = i == current_tool
+		_expand(b)
 		_tool_btns.append(b)
 
-	var crow := HBoxContainer.new()
-	crow.add_theme_constant_override("separation", 8)
-	left.add_child(crow)
-
+	var paint := _row(left, 8)
 	color_btn = ColorPickerButton.new()
 	color_btn.color = draw_color
-	color_btn.custom_minimum_size = Vector2(64, 30)
-	color_btn.tooltip_text = "Choose color (right-click on canvas also selects color)"
+	color_btn.custom_minimum_size = Vector2(64, StudioTheme.CONTROL_HEIGHT)
+	color_btn.tooltip_text = "Drawing color"
 	color_btn.color_changed.connect(func(c: Color) -> void: draw_color = c)
-	crow.add_child(color_btn)
-
-	var bl := Label.new()
-	bl.text = "Width (px):"
-	bl.add_theme_font_size_override("font_size", 11)
-	bl.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
-	crow.add_child(bl)
-
-	brush_spin = SpinBox.new()
-	brush_spin.min_value = 1
-	brush_spin.max_value = 8
-	brush_spin.value = 1
-	brush_spin.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	brush_spin.value_changed.connect(func(v: float) -> void: brush_size = int(v))
-	crow.add_child(brush_spin)
+	paint.add_child(color_btn)
+	brush_spin = StudioTheme.make_spin(1, MAX_BRUSH, 1)
+	brush_spin.suffix = "px"
+	brush_spin.tooltip_text = "Size of the pencil and eraser ([ and ])"
+	brush_spin.value_changed.connect(func(v: float) -> void:
+		brush_size = int(v)
+		px_canvas.queue_redraw())
+	StudioTheme.add_labeled(paint, "Size", brush_spin)
 
 	swatch_grid = GridContainer.new()
 	swatch_grid.columns = 8
-	swatch_grid.add_theme_constant_override("h_separation", 4)
-	swatch_grid.add_theme_constant_override("v_separation", 4)
 	left.add_child(swatch_grid)
-
 	left.add_child(HSeparator.new())
 
-	# 1px Nudge & Flip Controls
-	var nhdr := Label.new()
-	nhdr.text = "Alignment 1 px and Mirror:"
-	nhdr.add_theme_font_size_override("font_size", 11)
-	nhdr.add_theme_color_override("font_color", StudioTheme.ACCENT_AMBER)
-	left.add_child(nhdr)
+	var moves := _row(left, 4)
+	for step in [["left", KEY_LEFT], ["up", KEY_UP], ["down", KEY_DOWN], ["right", KEY_RIGHT]]:
+		_expand(StudioTheme.add_button(moves, "", nudge_pixels.bind(NUDGES[step[1]]), "arrow_" + step[0], "Move the drawing 1 px %s (arrow key)" % step[0]))
+	_expand(StudioTheme.add_button(moves, "", flip_horizontal, "mirror", "Mirror left to right"))
+	_expand(StudioTheme.add_button(moves, "", flip_vertical, "flip_v", "Mirror top to bottom"))
 
-	var nrow := HBoxContainer.new()
-	nrow.add_theme_constant_override("separation", 4)
-	left.add_child(nrow)
-	for pair in [["←", Vector2i(-1, 0)], ["↑", Vector2i(0, -1)], ["↓", Vector2i(0, 1)], ["→", Vector2i(1, 0)]]:
-		var dvec: Vector2i = pair[1]
-		var nb := _add_btn(nrow, str(pair[0]), func() -> void: nudge_pixels(dvec))
-		nb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var fh := _add_btn(nrow, "⇄ H", flip_horizontal)
-	fh.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var fv := _add_btn(nrow, "⇅ V", flip_vertical)
-	fv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var history := _row(left, 6)
+	_undo_btn = _expand(StudioTheme.add_button(history, "Undo", undo_pixel_edit, "undo", "Undo the last stroke of this frame (Ctrl+Z)"))
+	_redo_btn = _expand(StudioTheme.add_button(history, "Redo", redo_pixel_edit, "redo", "Redo (Ctrl+Shift+Z)"))
 
-	var urow := HBoxContainer.new()
-	urow.add_theme_constant_override("separation", 6)
-	left.add_child(urow)
-	var bu := _add_btn(urow, "↶ Undo", undo_pixel_edit)
-	bu.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var br := _add_btn(urow, "↷ Redo", redo_pixel_edit)
-	br.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var gap := Control.new()
+	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	left.add_child(gap)
+	var duplicate_btn := StudioTheme.add_button(left, "Duplicate as new drawing", duplicate_current_frame_as_variant, "copy", "Copy this frame to a new drawing of the same piece, for example to draw closed eyes")
+	var saving := _row(left, 6)
+	_save_cell_btn = _expand(StudioTheme.add_button(saving, "Save frame", save_frame_changes, "save", "Save only this frame. Ctrl+S saves the pet with every edited frame.", "primary"))
+	_revert_btn = StudioTheme.add_button(saving, "Revert", _revert_cell, "refresh", "Go back to the saved drawing of this frame")
 
-	var spacer := Control.new()
-	spacer.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	left.add_child(spacer)
-
-	_add_btn(left, "⎘ Duplicate as New Variant", duplicate_current_frame_as_variant)
-
-	var save_row := HBoxContainer.new()
-	left.add_child(save_row)
-	_save_cell_btn = _add_btn(save_row, "Save cell", save_frame_changes)
-	_save_cell_btn.custom_minimum_size = Vector2(0, 36)
-	_save_cell_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_save_cell_btn.tooltip_text = "Save only this cell. Ctrl+S saves the pet with all pending cells."
-	StudioTheme.style_button(_save_cell_btn, "primary")
-	_revert_btn = _add_btn(save_row, "Revert", _revert_cell)
-	_revert_btn.tooltip_text = "Restore the last saved drawing from this cell."
-
-	# RIGHT HIGH-ZOOM PIXEL CANVAS CARD
-	var right := StudioTheme.make_card(self, "Pixel Editing Canvas", StudioTheme.ACCENT_AMBER)
-
-	var zbar := HBoxContainer.new()
-	zbar.add_theme_constant_override("separation", 10)
-	right.add_child(zbar)
-
+	var right := StudioTheme.make_card(self, "Canvas", StudioTheme.ACCENT_AMBER)
+	var bar := _row(right, 8)
 	onion_chk = CheckBox.new()
-	onion_chk.text = "Reference variant overlay:"
+	onion_chk.text = "Show behind"
+	onion_chk.tooltip_text = "Draw another image faintly under this one, to line them up"
 	onion_chk.toggled.connect(func(on: bool) -> void:
 		show_onion_ref = on
-		px_canvas.queue_redraw()
-	)
-	zbar.add_child(onion_chk)
-
+		px_canvas.queue_redraw())
+	bar.add_child(onion_chk)
 	onion_opt = OptionButton.new()
-	onion_opt.custom_minimum_size = Vector2(150, 0)
+	onion_opt.custom_minimum_size.x = 150
+	onion_opt.fit_to_longest_item = false
+	onion_opt.accessibility_name = "Drawing shown behind"
 	onion_opt.item_selected.connect(func(idx: int) -> void:
 		_update_onion_reference(idx)
-		px_canvas.queue_redraw()
-	)
-	zbar.add_child(onion_opt)
-
-	var zlbl := Label.new()
-	zlbl.text = "Zoom:"
-	zlbl.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
-	zbar.add_child(zlbl)
-
-	zoom_slider = HSlider.new()
-	zoom_slider.min_value = 3.0
-	zoom_slider.max_value = 28.0
-	zoom_slider.step = 1.0
+		onion_chk.button_pressed = true
+		px_canvas.queue_redraw())
+	bar.add_child(onion_opt)
+	bar.add_child(VSeparator.new())
+	StudioTheme.add_button(bar, "", _zoom_by.bind(-1), "minus", "Zoom out (-)")
+	zoom_slider = StudioTheme.make_slider(1.0, MAX_ZOOM, 1.0, "Zoom. The mouse wheel zooms at the pointer; drag with the middle button to move.")
+	zoom_slider.accessibility_name = "Zoom"
 	zoom_slider.value = pixel_zoom
-	zoom_slider.custom_minimum_size = Vector2(160, 0)
+	zoom_slider.custom_minimum_size.x = 140
+	zoom_slider.size_flags_horizontal = Control.SIZE_FILL
 	zoom_slider.value_changed.connect(func(v: float) -> void:
-		pixel_zoom = v
-		_update_canvas_min_size()
-		px_canvas.queue_redraw()
-	)
-	zbar.add_child(zoom_slider)
+		_auto_fit = false
+		_zoom_at(v, _view_center()))
+	bar.add_child(zoom_slider)
+	StudioTheme.add_button(bar, "", _zoom_by.bind(1), "plus", "Zoom in (+)")
+	StudioTheme.add_button(bar, "Fit", _fit_zoom, "", "Fit the drawing to the window (0)")
+	StudioTheme.add_spacer(bar)
+	coords_lbl = StudioTheme.add_label(bar, "", StudioTheme.TEXT_MUTED)
 
-	var zsp := Control.new()
-	zsp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	zbar.add_child(zsp)
-
-	coords_lbl = Label.new()
-	coords_lbl.add_theme_font_size_override("font_size", 11)
-	coords_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
-	coords_lbl.text = "0×0 px"
-	zbar.add_child(coords_lbl)
-
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	right.add_child(scroll)
-
+	_scroll = ScrollContainer.new()
+	_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	right.add_child(_scroll)
+	_scroll.resized.connect(func() -> void:
+		if _auto_fit:
+			_fit_zoom())
 	px_canvas = PixelCanvas.new()
 	px_canvas.editor = self
-	px_canvas.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_expand(px_canvas)
 	px_canvas.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	px_canvas.mouse_filter = Control.MOUSE_FILTER_STOP
-	scroll.add_child(px_canvas)
+	px_canvas.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	px_canvas.mouse_exited.connect(func() -> void:
+		_hover_px = Vector2i(-1, -1)
+		_show_position()
+		px_canvas.queue_redraw())
+	_scroll.add_child(px_canvas)
+	var tiles := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	tiles.fill(Color(0.10, 0.14, 0.21))
+	tiles.fill_rect(Rect2i(0, 0, 8, 8), Color(0.15, 0.20, 0.29))
+	tiles.fill_rect(Rect2i(8, 8, 8, 8), Color(0.15, 0.20, 0.29))
+	_checker = ImageTexture.create_from_image(tiles)
+	for area in [tools, paint, moves]:
+		_edit_controls.append_array(area.get_children().filter(func(part: Control) -> bool: return part is BaseButton))
+	_edit_controls.append(duplicate_btn)
+
+func _row(parent: Control, gap: int) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", gap)
+	parent.add_child(row)
+	return row
+
+func _expand(control: Control) -> Control:
+	control.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	return control
+
+func _make_picker(parent: Control, title: String) -> OptionButton:
+	var row := _row(parent, 8)
+	var picker := OptionButton.new()
+	picker.fit_to_longest_item = false
+	picker.clip_text = true
+	_expand(picker)
+	StudioTheme.add_labeled(row, title, picker).custom_minimum_size.x = 52
+	return picker
 
 func _set_pixel_tool(t: int) -> void:
 	current_tool = t
 	for i in range(_tool_btns.size()):
 		_tool_btns[i].set_pressed_no_signal(i == t)
+	px_canvas.queue_redraw()
 
-func _refresh_node_and_variant_lists() -> void:
+func _set_color(color: Color) -> void:
+	draw_color = color
+	color_btn.color = color
+
+func _refresh_node_and_variant_lists(open_variant := "") -> void:
 	node_opt.clear()
 	var nodes: Array = manifest.get("nodes", [])
 	for i in range(nodes.size()):
-		node_opt.add_item("Piece: " + str(nodes[i]["id"]), i)
+		node_opt.add_item(str(nodes[i]["id"]), i)
 	if selected_node_idx >= 0 and selected_node_idx < nodes.size():
 		node_opt.select(selected_node_idx)
-	_refresh_variants_for_node()
+	_refresh_variants_for_node(open_variant)
 
-func _refresh_variants_for_node() -> void:
+func _refresh_variants_for_node(open_variant := "") -> void:
 	variant_opt.clear()
 	onion_opt.clear()
 	frame_label.get_parent().visible = false
@@ -312,7 +329,7 @@ func _refresh_variants_for_node() -> void:
 		return
 	var nd: Dictionary = nodes[selected_node_idx]
 	var vars: Dictionary = nd.get("variants", {})
-	var def_v := str(nd.get("default_variant", ""))
+	var def_v := open_variant if vars.has(open_variant) else str(nd.get("default_variant", ""))
 	var idx := 0
 	var sel := 0
 	var has_multi_strip := false
@@ -341,10 +358,6 @@ func _refresh_variants_for_node() -> void:
 		selected_variant_name = str(variant_opt.get_item_metadata(sel))
 		onion_opt.select(maxi(0, sel - 1))
 		_load_selected_variant_image()
-	else:
-		work_img = null
-		work_tex = null
-		px_canvas.queue_redraw()
 
 func _update_onion_reference(idx: int) -> void:
 	onion_ref_tex = null
@@ -394,13 +407,13 @@ func _load_selected_variant_image(reset_step := true) -> void:
 			onion_opt.select(variant_opt.selected)
 	var step := int(frame_spin.value) - 1
 	frame_label.get_parent().visible = steps > 1
-	frame_label.text = "Step %d of %d" % [step + 1, steps]
-	frame_label.tooltip_text = "Index on sheet · %d" % PetSchema.SpriteSequence.index(info, step)
+	frame_label.text = "Frame %d of %d" % [step + 1, steps]
+	frame_label.tooltip_text = "Cell %d of the sheet" % (PetSchema.SpriteSequence.index(info, step) + 1)
 	if info.has("durations_ms"):
-		frame_label.text += "  ·  %d ms" % int(info.durations_ms[step])
+		frame_label.text += " · %d ms" % int(info.durations_ms[step])
 	_cell_rect = PetSchema.SpriteSequence.region(info, Vector2i(tex.get_size()), step)
 	if not _cell_rect.has_area():
-		frame_error.emit("The variant has no valid-sized cells.")
+		frame_error.emit("The sheet is too small for its columns and rows.")
 		return
 	_update_onion_reference(onion_opt.selected)
 	work_img = tex.get_image().get_region(_cell_rect)
@@ -416,58 +429,99 @@ func _load_selected_variant_image(reset_step := true) -> void:
 	work_tex = ImageTexture.create_from_image(work_img)
 	_update_draft_controls()
 
-	var max_dim := maxi(work_img.get_width(), work_img.get_height())
-	if reset_step:
-		pixel_zoom = clampf(floor(520.0 / float(maxi(1, max_dim))), 3.0, 20.0)
-	zoom_slider.set_value_no_signal(pixel_zoom)
-	coords_lbl.text = "%d×%d px  ·  Zoom %d×" % [work_img.get_width(), work_img.get_height(), int(pixel_zoom)]
+	_last_px = Vector2i(-1, -1)
+	if reset_step or _auto_fit:
+		_fit_zoom()
 	_update_canvas_min_size()
+	_show_position()
 	_rebuild_palette_swatches()
 	px_canvas.queue_redraw()
 
 func _update_canvas_min_size() -> void:
-	if work_img != null and px_canvas != null:
-		px_canvas.custom_minimum_size = Vector2(work_img.get_size()) * pixel_zoom + Vector2(36, 36)
+	if work_img != null:
+		px_canvas.custom_minimum_size = Vector2(work_img.get_size()) * pixel_zoom + Vector2.ONE * CANVAS_MARGIN * 2.0
+
+func _show_position() -> void:
+	if work_img == null:
+		coords_lbl.text = ""
+		return
+	coords_lbl.text = "%d × %d px · %d×" % [work_img.get_width(), work_img.get_height(), int(pixel_zoom)]
+	if _in_bounds(_hover_px):
+		coords_lbl.text = "x %d  y %d  ·  " % [_hover_px.x, _hover_px.y] + coords_lbl.text
+
+# ---------------------------------------------------------------------------
+# Zoom and position
+# ---------------------------------------------------------------------------
+func _view_center() -> Vector2:
+	return Vector2(_scroll.scroll_horizontal, _scroll.scroll_vertical) + _scroll.size * 0.5
+
+func _zoom_by(direction: int, at := _view_center()) -> void:
+	_auto_fit = false
+	_zoom_at(pixel_zoom + direction * maxf(1.0, roundf(pixel_zoom * 0.15)), at)
+
+## Holds until the author picks a zoom, so it also follows the window size.
+func _fit_zoom() -> void:
+	_auto_fit = true
+	if work_img == null:
+		return
+	var fit := (_scroll.size - Vector2.ONE * CANVAS_MARGIN * 2.0) / Vector2(work_img.get_size())
+	_zoom_at(minf(fit.x, fit.y), Vector2.ZERO)
+
+## The pixel under `at` stays where it is on the screen.
+func _zoom_at(zoom: float, at: Vector2) -> void:
+	zoom = clampf(floorf(zoom), 1.0, MAX_ZOOM)
+	if work_img == null or zoom == pixel_zoom:
+		zoom_slider.set_value_no_signal(pixel_zoom)
+		return
+	# Several wheel steps can arrive in one frame. The first one decides which
+	# pixel to keep, because the panel has not moved yet for the others.
+	var first := _zoom_anchor.is_empty()
+	if first:
+		_zoom_anchor = [(at - _canvas_origin(px_canvas)) / pixel_zoom, at - Vector2(_scroll.scroll_horizontal, _scroll.scroll_vertical)]
+	pixel_zoom = zoom
+	zoom_slider.set_value_no_signal(zoom)
+	_update_canvas_min_size()
+	_show_position()
+	px_canvas.queue_redraw()
+	if not first:
+		return
+	if is_inside_tree():
+		await get_tree().process_frame
+	var target: Vector2 = _canvas_origin(px_canvas) + _zoom_anchor[0] * pixel_zoom - _zoom_anchor[1]
+	_zoom_anchor = []
+	_scroll.scroll_horizontal = int(target.x)
+	_scroll.scroll_vertical = int(target.y)
 
 func _rebuild_palette_swatches() -> void:
 	for ch in swatch_grid.get_children():
 		ch.queue_free()
 	if work_img == null:
 		return
-	var seen := {}
-	var cols: Array[Color] = []
-	var step_x := maxi(1, work_img.get_width() / 24)
-	var step_y := maxi(1, work_img.get_height() / 24)
-	for y in range(0, work_img.get_height(), step_y):
-		for x in range(0, work_img.get_width(), step_x):
+	# The colors that cover the most area, not the first ones from the top.
+	var uses := {}
+	var step := maxi(1, maxi(work_img.get_width(), work_img.get_height()) / 128)
+	for y in range(0, work_img.get_height(), step):
+		for x in range(0, work_img.get_width(), step):
 			var c := work_img.get_pixel(x, y)
 			if c.a >= 0.25:
-				var key := "%d_%d_%d" % [int(c.r * 16), int(c.g * 16), int(c.b * 16)]
-				if not seen.has(key):
-					seen[key] = true
-					cols.append(Color(c.r, c.g, c.b, 1.0))
-					if cols.size() >= 16:
-						break
-		if cols.size() >= 16:
-			break
-
-	for c in cols:
-		var sw := Button.new()
+				var key := Vector3i(int(c.r * 15.99), int(c.g * 15.99), int(c.b * 15.99))
+				if uses.has(key):
+					uses[key][0] += 1
+				else:
+					uses[key] = [1, Color(c.r, c.g, c.b)]
+	var ranked := uses.values()
+	ranked.sort_custom(func(a: Array, b: Array) -> bool: return a[0] > b[0])
+	var colors := ranked.slice(0, SWATCHES).map(func(entry: Array) -> Color: return entry[1])
+	colors.sort_custom(func(a: Color, b: Color) -> bool: return a.get_luminance() < b.get_luminance())
+	for c: Color in colors:
+		var sw := StudioTheme.add_button(swatch_grid, "", _set_color.bind(c), "", "#" + c.to_html(false))
 		sw.custom_minimum_size = Vector2(26, 22)
-		var sb := StudioTheme.make_box(c, StudioTheme.BORDER_SUBTLE, 4, 1, Vector2(2, 2))
-		var sbh := StudioTheme.make_box(c, Color.WHITE, 4, 1, Vector2(2, 2))
-		sw.add_theme_stylebox_override("normal", sb)
-		sw.add_theme_stylebox_override("hover", sbh)
-		sw.add_theme_stylebox_override("pressed", sbh)
-		var pick_c := c
-		sw.pressed.connect(func() -> void:
-			draw_color = pick_c
-			color_btn.color = pick_c
-		)
-		swatch_grid.add_child(sw)
+		sw.add_theme_stylebox_override("normal", StudioTheme.make_box(c, StudioTheme.BORDER_SUBTLE, 4, 1, Vector2(2, 2)))
+		for state in ["hover", "pressed"]:
+			sw.add_theme_stylebox_override(state, StudioTheme.make_box(c, Color.WHITE, 4, 1, Vector2(2, 2)))
 
 # ---------------------------------------------------------------------------
-# Undo / Redo & Pixel Operations (Paint, Flood Fill, 1px Nudge, Flip, Save)
+# Drawing and history
 # ---------------------------------------------------------------------------
 func _push_undo() -> void:
 	if work_img == null:
@@ -481,7 +535,10 @@ func _update_draft_controls() -> void:
 	var pending := drafts.get_cell(pet_id, active_rel_file, _cell_rect) != null
 	_save_cell_btn.disabled = not pending
 	_revert_btn.disabled = not pending
-	_save_cell_btn.text = "Save cell ●" if pending else "Save cell"
+	_undo_btn.disabled = _undo_stack.is_empty()
+	_redo_btn.disabled = _redo_stack.is_empty()
+	for control in _edit_controls:
+		control.disabled = work_img == null
 	drafts_changed.emit()
 
 func _revert_cell() -> void:
@@ -497,6 +554,8 @@ func _update_drawing() -> void:
 	drafts.set_cell(pet_id, active_rel_file, _cell_rect, pending)
 	if (pending == null) != (previous == null):
 		_update_draft_controls()
+	_undo_btn.disabled = _undo_stack.is_empty()
+	_redo_btn.disabled = _redo_stack.is_empty()
 	work_tex.update(work_img)
 	px_canvas.queue_redraw()
 
@@ -520,10 +579,7 @@ func paint_at_pixel(px: Vector2i, push_history: bool = true) -> void:
 	if work_img == null or not _in_bounds(px):
 		return
 	if current_tool == PixelTool.EYEDROPPER:
-		var sampled := work_img.get_pixelv(px)
-		if sampled.a > 0.01:
-			draw_color = sampled
-			color_btn.color = sampled
+		_pick_color(px)
 		_set_pixel_tool(PixelTool.PENCIL)
 		return
 
@@ -533,14 +589,26 @@ func paint_at_pixel(px: Vector2i, push_history: bool = true) -> void:
 	if current_tool == PixelTool.BUCKET:
 		_flood_fill(px, draw_color)
 	else:
-		var col := Color(0, 0, 0, 0) if current_tool == PixelTool.ERASER else draw_color
-		var half := brush_size / 2
-		for dy in range(-half, -half + brush_size):
-			for dx in range(-half, -half + brush_size):
-				var tp := px + Vector2i(dx, dy)
-				if _in_bounds(tp):
-					work_img.set_pixelv(tp, col)
+		_stamp(px)
+	_update_drawing()
 
+func _pick_color(px: Vector2i) -> void:
+	var sampled := work_img.get_pixelv(px)
+	if sampled.a > 0.01:
+		_set_color(sampled)
+
+func _stamp(px: Vector2i) -> void:
+	work_img.fill_rect(_brush_rect(px), Color.TRANSPARENT if current_tool == PixelTool.ERASER else draw_color)
+
+func _brush_rect(px: Vector2i) -> Rect2i:
+	var side := brush_size if current_tool in [PixelTool.PENCIL, PixelTool.ERASER] else 1
+	return Rect2i(px - Vector2i.ONE * (side / 2), Vector2i.ONE * side)
+
+## The pointer moves several pixels between two events: join them.
+func _stroke_to(px: Vector2i) -> void:
+	for step in Geometry2D.bresenham_line(_last_px, px):
+		_stamp(step)
+	_last_px = px
 	_update_drawing()
 
 func _flood_fill(start: Vector2i, fill_col: Color) -> void:
@@ -632,11 +700,17 @@ func duplicate_current_frame_as_variant() -> void:
 		return
 	if work_img == null or pet_id.is_empty():
 		return
-	var new_vname := "%s_edit%d" % [PetSchema.sanitize_slug(selected_variant_name), Time.get_ticks_msec() % 1000]
-	var new_rel := "sprites/frames/%s.png" % new_vname
-	var abs_out := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pet_id)).path_join(new_rel)
-	DirAccess.make_dir_recursive_absolute(abs_out.get_base_dir())
-	if work_img.save_png(abs_out) == OK:
+	var node: Dictionary = manifest.nodes[selected_node_idx]
+	var new_vname := ManifestEdits.unique_id(selected_variant_name.trim_suffix("_copy") + "_copy", node.variants)
+	var folder := ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pet_id)).path_join("sprites/frames")
+	DirAccess.make_dir_recursive_absolute(folder)
+	# A drawing of another part, or one removed with undo, may own the file.
+	var file_name := ManifestEdits.unique_id("%s_%s" % [node.id, new_vname], Array(DirAccess.get_files_at(folder)).map(func(file: String) -> String: return file.get_basename()))
+	var new_rel := "sprites/frames/%s.png" % file_name
+	var saved := work_img.save_png(folder.path_join(file_name + ".png"))
+	if saved != OK:
+		frame_error.emit("The new drawing was not saved (%s)." % error_string(saved))
+	else:
 		var fresh_tex := ImageTexture.create_from_image(work_img.duplicate())
 		textures[new_rel] = fresh_tex
 		variant_duplicated.emit(selected_node_idx, new_vname, new_rel, fresh_tex)
@@ -645,97 +719,78 @@ func _in_bounds(px: Vector2i) -> bool:
 	return work_img != null and px.x >= 0 and px.y >= 0 and px.x < work_img.get_width() and px.y < work_img.get_height()
 
 func _canvas_origin(surf: Control) -> Vector2:
-	if work_img == null:
-		return Vector2(18, 18)
-	var dsz := Vector2(work_img.get_size()) * pixel_zoom
-	return Vector2(maxf(18.0, (surf.size.x - dsz.x) * 0.5), maxf(18.0, (surf.size.y - dsz.y) * 0.5)).round()
+	return ((surf.size - Vector2(work_img.get_size()) * pixel_zoom) * 0.5).max(Vector2.ONE * CANVAS_MARGIN).round()
+
+func _pixel_at(at: Vector2) -> Vector2i:
+	return Vector2i(((at - _canvas_origin(px_canvas)) / pixel_zoom).floor())
 
 # ---------------------------------------------------------------------------
-# Pixel Canvas Rendering & Mouse Input (Centered in Viewport!)
+# Canvas
 # ---------------------------------------------------------------------------
 func _draw_pixel_canvas(surf: Control) -> void:
 	surf.draw_rect(Rect2(Vector2.ZERO, surf.size), StudioTheme.BG_INPUT, true)
-	surf.draw_rect(Rect2(Vector2.ZERO, surf.size), StudioTheme.BORDER_SUBTLE, false, 1.0)
 	if work_img == null or work_tex == null:
+		var reason := "Duplicate this built-in pet to edit its drawings." if PetPackIO.is_builtin_pet(pet_id) else "This piece has no drawing to edit."
+		surf.draw_string(ThemeDB.fallback_font, Vector2(0, surf.size.y * 0.5), reason, HORIZONTAL_ALIGNMENT_CENTER, surf.size.x, 13, StudioTheme.TEXT_MUTED)
 		return
-
 	var org := _canvas_origin(surf)
-	var dsz := Vector2(work_img.get_size()) * pixel_zoom
-
-	# Alpha checkerboard backdrop
-	var chk := maxf(6.0, pixel_zoom)
-	var cols_c := int(ceil(dsz.x / chk))
-	var rows_c := int(ceil(dsz.y / chk))
-	for ry in range(rows_c):
-		for cx in range(cols_c):
-			var c := Color(0.15, 0.20, 0.29) if ((cx + ry) % 2 == 0) else Color(0.10, 0.14, 0.21)
-			var rw := minf(chk, dsz.x - float(cx) * chk)
-			var rh := minf(chk, dsz.y - float(ry) * chk)
-			surf.draw_rect(Rect2(org + Vector2(float(cx) * chk, float(ry) * chk), Vector2(rw, rh)), c, true)
-
+	var area := Rect2(org, Vector2(work_img.get_size()) * pixel_zoom)
+	surf.draw_texture_rect(_checker, area, true)
 	if show_onion_ref and onion_ref_tex != null:
-		surf.draw_texture_rect(onion_ref_tex, Rect2(org, dsz), false, Color(0.45, 0.90, 1.0, 0.28))
-
-	if work_img.get_width() * work_img.get_height() <= 16384 and pixel_zoom >= 4.0:
-		for y in range(work_img.get_height()):
-			for x in range(work_img.get_height() if false else work_img.get_width()):
-				var pc := work_img.get_pixel(x, y)
-				if pc.a > 0.004:
-					surf.draw_rect(Rect2(org + Vector2(x, y) * pixel_zoom, Vector2(pixel_zoom, pixel_zoom)), pc, true)
-	else:
-		surf.draw_texture_rect(work_tex, Rect2(org, dsz), false)
+		surf.draw_texture_rect(onion_ref_tex, area, false, Color(0.45, 0.90, 1.0, 0.28))
+	surf.draw_texture_rect(work_tex, area, false)
 
 	if pixel_zoom >= 7.0:
-		var gcol := Color(0.45, 0.58, 0.78, 0.20)
-		for x in range(work_img.get_width() + 1):
-			var gx := org.x + float(x) * pixel_zoom
-			surf.draw_line(Vector2(gx, org.y), Vector2(gx, org.y + dsz.y), gcol, 1.0)
-		for y in range(work_img.get_height() + 1):
-			var gy := org.y + float(y) * pixel_zoom
-			surf.draw_line(Vector2(org.x, gy), Vector2(org.x + dsz.x, gy), gcol, 1.0)
-
-	surf.draw_rect(Rect2(org, dsz), StudioTheme.ACCENT_CYAN, false, 1.5)
+		var lines := PackedVector2Array()
+		for x in range(1, work_img.get_width()):
+			lines.append_array([org + Vector2(x * pixel_zoom, 0), org + Vector2(x * pixel_zoom, area.size.y)])
+		for y in range(1, work_img.get_height()):
+			lines.append_array([org + Vector2(0, y * pixel_zoom), org + Vector2(area.size.x, y * pixel_zoom)])
+		if not lines.is_empty():
+			surf.draw_multiline(lines, Color(0.45, 0.58, 0.78, 0.20), 1.0)
+	surf.draw_rect(area.grow(1.0), StudioTheme.BORDER_CONTROL, false, 1.0)
 
 	if _in_bounds(_hover_px):
-		var hr := Rect2(org + Vector2(_hover_px) * pixel_zoom, Vector2(pixel_zoom, pixel_zoom))
-		surf.draw_rect(hr, StudioTheme.ACCENT_AMBER, false, 1.8)
+		var cells := Rect2(_brush_rect(_hover_px).intersection(Rect2i(Vector2i.ZERO, work_img.get_size())))
+		var mark := Rect2(org + cells.position * pixel_zoom, cells.size * pixel_zoom)
+		if current_tool in [PixelTool.PENCIL, PixelTool.BUCKET]:
+			surf.draw_rect(mark, Color(draw_color, draw_color.a * 0.55), true)
+		surf.draw_rect(mark.grow(1.0), Color.BLACK, false, 1.0)
+		surf.draw_rect(mark, StudioTheme.ACCENT_AMBER, false, 1.0)
 
 func _handle_pixel_input(event: InputEvent) -> void:
-	if work_img == null:
+	if work_img == null or not event is InputEventMouse:
 		return
-	var org := _canvas_origin(px_canvas)
+	var px := _pixel_at(event.position)
 	if event is InputEventMouseButton:
-		var mb := event as InputEventMouseButton
-		var px := Vector2i(floor((mb.position.x - org.x) / pixel_zoom), floor((mb.position.y - org.y) / pixel_zoom))
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
-			zoom_slider.value = clampf(pixel_zoom + 1.0, 3.0, 28.0)
-		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
-			zoom_slider.value = clampf(pixel_zoom - 1.0, 3.0, 28.0)
-		elif mb.button_index == MOUSE_BUTTON_LEFT:
-			if mb.pressed and _in_bounds(px):
-				_painting = (current_tool in [PixelTool.PENCIL, PixelTool.ERASER])
-				paint_at_pixel(px, true)
-			else:
-				_painting = false
-		elif mb.button_index == MOUSE_BUTTON_RIGHT and mb.pressed and _in_bounds(px):
-			var c := work_img.get_pixelv(px)
-			if c.a > 0.01:
-				draw_color = c
-				color_btn.color = c
-
+		if event.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			if event.pressed:
+				_zoom_by(1 if event.button_index == MOUSE_BUTTON_WHEEL_UP else -1, event.position)
+			px_canvas.accept_event() # Otherwise the panel scrolls as well.
+		elif event.button_index == MOUSE_BUTTON_LEFT:
+			if not event.pressed:
+				_end_stroke()
+				return
+			var joins: bool = event.shift_pressed and _in_bounds(_last_px)
+			_painting = current_tool in [PixelTool.PENCIL, PixelTool.ERASER]
+			if _painting and joins:
+				_push_undo()
+				_stroke_to(px)
+			elif _in_bounds(px):
+				paint_at_pixel(px)
+				_last_px = px
+			elif _painting:
+				_push_undo() # The stroke starts outside and may enter.
+				_last_px = px
+		elif event.button_index == MOUSE_BUTTON_RIGHT and event.pressed and _in_bounds(px):
+			_pick_color(px)
 	elif event is InputEventMouseMotion:
-		var mm := event as InputEventMouseMotion
-		var px := Vector2i(floor((mm.position.x - org.x) / pixel_zoom), floor((mm.position.y - org.y) / pixel_zoom))
-		_hover_px = px
-		if _in_bounds(px):
-			coords_lbl.text = "%d×%d px  ·  Zoom %d×  ·  Cursor (%d, %d)" % [work_img.get_width(), work_img.get_height(), int(pixel_zoom), px.x, px.y]
-			if _painting:
-				paint_at_pixel(px, false)
-		px_canvas.queue_redraw()
-
-func _add_btn(parent: Control, txt: String, cb: Callable) -> Button:
-	var b := Button.new()
-	b.text = txt
-	b.pressed.connect(cb)
-	parent.add_child(b)
-	return b
+		if event.button_mask & MOUSE_BUTTON_MASK_MIDDLE:
+			_scroll.scroll_horizontal -= int(event.relative.x)
+			_scroll.scroll_vertical -= int(event.relative.y)
+		if _painting and px != _last_px:
+			_stroke_to(px)
+		if px != _hover_px:
+			_hover_px = px
+			_show_position()
+			px_canvas.queue_redraw()

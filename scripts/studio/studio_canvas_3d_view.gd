@@ -98,28 +98,23 @@ func _build_toolbar() -> void:
 	vbox.add_child(bar1)
 
 	var tdefs := [
-		["🔁 Rotate FK", ToolMode3D.ROTATE_FK, "Rotate selected 3D bone in quaternions SLERP (Shortcut: R)"],
-		["🖐 Move", ToolMode3D.MOVE_BONE, "Translate root bone / Hips in 3D (Shortcut: G)"],
-		["🦾 Hand IK", ToolMode3D.HAND_IK, "Drag hands with inverse kinematics (I)"]
+		["Rotate", ToolMode3D.ROTATE_FK, "Rotate the selected bone (R)", "rotate"],
+		["Move", ToolMode3D.MOVE_BONE, "Move the hips, and the whole body with them (G)", "move"],
+		["Hands", ToolMode3D.HAND_IK, "Drag a hand. The elbow and shoulder follow (I).", "target"]
 	]
 	for td in tdefs:
-		var b := Button.new()
-		b.text = str(td[0])
+		var b := StudioTheme.add_button(bar1, td[0], set_tool_mode.bind(int(td[1])), td[3], td[2])
 		b.toggle_mode = true
 		b.focus_mode = Control.FOCUS_NONE
-		b.tooltip_text = str(td[2])
-		var mval: int = int(td[1])
-		b.button_pressed = (mval == tool_mode)
-		b.pressed.connect(func() -> void: set_tool_mode(mval))
-		bar1.add_child(b)
+		b.button_pressed = int(td[1]) == tool_mode
 		_tool_btns.append(b)
 
 	bar1.add_child(VSeparator.new())
 
 	var ax_defs := [
-		["X", 0, Color("#fb7185"), "Rotate around local X axis of bone"],
-		["Y", 1, Color("#34d399"), "Rotate around local Y axis of bone"],
-		["Z", 2, Color("#38bdf8"), "Rotate around local Z axis of bone"]
+		["X", 0, Color("#fb7185"), "Turn around the X axis of the bone"],
+		["Y", 1, Color("#34d399"), "Turn around the Y axis of the bone"],
+		["Z", 2, Color("#38bdf8"), "Turn around the Z axis of the bone"]
 	]
 	for ad in ax_defs:
 		var ab := Button.new()
@@ -134,26 +129,18 @@ func _build_toolbar() -> void:
 		bar1.add_child(ab)
 		_axis_btns.append(ab)
 
-	_bake_ik_btn = Button.new()
-	_bake_ik_btn.text = "📌 Fix IK→FK"
+	_bake_ik_btn = StudioTheme.add_button(bar1, "Keep arm pose", bake_current_ik_pose_to_fk, "check", "Save the arm as it is now in keyframes of the shoulder, elbow and hand", "primary")
 	_bake_ik_btn.visible = false
-	_bake_ik_btn.tooltip_text = "Bake the current resolved pose from TwoBoneIK3D into FK keyframes for shoulder/elbow/hand"
-	StudioTheme.style_button(_bake_ik_btn, "primary")
-	_bake_ik_btn.pressed.connect(bake_current_ik_pose_to_fk)
-	bar1.add_child(_bake_ik_btn)
 
 	var sp := Control.new()
 	sp.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar1.add_child(sp)
 
-	_auto_key_btn = Button.new()
-	_auto_key_btn.text = "● Auto-Key"
+	_auto_key_btn = StudioTheme.add_button(bar1, "Auto-key", Callable(), "record", "Save a keyframe at the current time when you turn or move a bone", "record")
 	_auto_key_btn.toggle_mode = true
 	_auto_key_btn.focus_mode = Control.FOCUS_NONE
 	_auto_key_btn.button_pressed = auto_keyframe
-	StudioTheme.style_button(_auto_key_btn, "record")
 	_auto_key_btn.toggled.connect(func(on: bool) -> void: auto_keyframe = on)
-	bar1.add_child(_auto_key_btn)
 
 	var bar2 := HBoxContainer.new()
 	bar2.add_theme_constant_override("separation", 6)
@@ -169,9 +156,9 @@ func _build_toolbar() -> void:
 	bar2.add_child(_bones_toggle)
 
 	_onion_toggle = CheckBox.new()
-	_onion_toggle.text = "Onion"
+	_onion_toggle.text = "Onion skin"
 	_onion_toggle.button_pressed = show_onion_skin
-	_onion_toggle.tooltip_text = "Vector skeleton ghost t-0.08s (cyan) and t+0.08s (amber) without duplicating VRAM meshes"
+	_onion_toggle.tooltip_text = "Show the skeleton just before (cyan) and just after (amber) the current time"
 	_onion_toggle.toggled.connect(func(on: bool) -> void:
 		show_onion_skin = on
 		_refresh_onion_wireframes()
@@ -192,11 +179,7 @@ func _build_toolbar() -> void:
 	sp2.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bar2.add_child(sp2)
 
-	var fit_button := Button.new()
-	fit_button.text = "Frame"
-	fit_button.tooltip_text = "Center the entire model. Use Save camera to keep this view."
-	fit_button.pressed.connect(frame_model)
-	bar2.add_child(fit_button)
+	StudioTheme.add_button(bar2, "Fit", frame_model, "frame", "Center the entire model. Use Save camera to keep this view.", "ghost")
 
 	var btn_view_ovl := Button.new()
 	btn_view_ovl.text = "Saved view"
@@ -290,7 +273,6 @@ func load_rig_data_3d(manifest: Dictionary, _textures: Dictionary, models_3d: Di
 	_bones_toggle.visible = has_bones
 	_onion_toggle.visible = has_bones
 	_tool_btns[ToolMode3D.HAND_IK].visible = preview_rig.typing_ik_mod != null
-	_tool_btns[ToolMode3D.ROTATE_FK].text = "Rotate FK" if has_bones else "Rotate"
 	_tool_btns[ToolMode3D.ROTATE_FK].tooltip_text = "Rotate around selected axis (R)"
 	_tool_btns[ToolMode3D.MOVE_BONE].tooltip_text = "Move in camera plane (G)"
 	if not preserve_camera or previous != manifest.model_3d.file:

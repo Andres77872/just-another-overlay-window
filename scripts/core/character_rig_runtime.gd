@@ -513,7 +513,13 @@ func scrub_clip_at(clip_name: String, time_sec: float) -> void:
 		return
 	action_player_a.stop()
 	action_player_b.stop()
-	_scrubbing = true
+	if not _scrubbing:
+		_scrubbing = true
+		# Springs stop while a pose is edited. Without this their last sway
+		# stays on the drawing, a few pixels away from the authored pose.
+		for entry in node_entries.values():
+			entry.fx_node.transform = Transform2D.IDENTITY
+			entry.fx_node.modulate = Color.WHITE
 	posture_player.play(clip_name, 0.0)
 	posture_player.seek(clampf(time_sec, 0.0, posture_player.current_animation_length), true)
 	posture_player.pause()

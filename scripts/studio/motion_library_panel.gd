@@ -320,7 +320,7 @@ func _populate() -> void:
 		var words := "%s %s %s" % [name_3d,id," ".join(clip.get("tags",[]))]
 		if not term.is_empty() and term not in _searchable(words):
 			continue
-		var i := catalogue.add_item(("↻  " if clip.loop else "▶  ") + name_3d)
+		var i := catalogue.add_item(name_3d, StudioTheme.Icons.get_icon("refresh" if clip.loop else "play"))
 		catalogue.set_item_metadata(i,id)
 		catalogue.set_item_tooltip(i,"%s · %.2f s · %s · %s" % [_family(id),clip.duration,id,"Loop" if clip.loop else "Once"])
 		if clip.loop:

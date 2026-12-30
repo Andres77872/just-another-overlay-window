@@ -147,10 +147,10 @@ func show_activity(snap: Dictionary) -> void:
 		var accent := StudioTheme.ACCENT_EMERALD if ready else StudioTheme.ACCENT_AMBER
 		_source_label.add_theme_color_override("font_color", accent)
 		_input_hint.text = counter.source_hint() + " Type in another window to check the count. Pet Studio receives totals and key states, never the text."
-	_activity_label.text = "%d keys this session" % int(snap.keys_session)
+	_activity_label.text = StudioTheme.count(int(snap.keys_session), "key") + " this session"
 
 func _build_mcp_activation_card(parent: VBoxContainer) -> void:
-	var card := StudioTheme.make_card(parent, "Pet Studio Local MCP Server (AI Agent Control)", StudioTheme.ACCENT_CYAN)
+	var card := StudioTheme.make_card(parent, "MCP server for AI agents", StudioTheme.ACCENT_CYAN)
 
 	var desc := Label.new()
 	desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -174,13 +174,13 @@ func _build_mcp_activation_card(parent: VBoxContainer) -> void:
 	act_row.add_child(mcp_status_panel)
 
 	mcp_status_badge = Label.new()
-	mcp_status_badge.text = "⚪ MCP OFF — No open sockets"
+	mcp_status_badge.text = "Off. No sockets are open."
 	mcp_status_badge.add_theme_font_size_override("font_size", 12)
 	mcp_status_badge.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	mcp_status_panel.add_child(mcp_status_badge)
 
 	mcp_toggle_btn = Button.new()
-	mcp_toggle_btn.text = "🔌 Enable MCP in Studio"
+	mcp_toggle_btn.text = "Enable MCP"
 	mcp_toggle_btn.custom_minimum_size = Vector2(210, 36)
 	StudioTheme.style_button(mcp_toggle_btn, "primary")
 	mcp_toggle_btn.pressed.connect(_on_toggle_mcp_pressed)
@@ -258,14 +258,15 @@ func _build_mcp_activation_card(parent: VBoxContainer) -> void:
 	card.add_child(log_hdr)
 
 	requests_count_lbl = Label.new()
-	requests_count_lbl.text = "MCP activity in this session (0 requests):"
+	requests_count_lbl.text = "MCP activity in this session (0 requests)"
 	requests_count_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	requests_count_lbl.add_theme_font_size_override("font_size", 11)
 	requests_count_lbl.add_theme_color_override("font_color", StudioTheme.ACCENT_AMBER)
 	log_hdr.add_child(requests_count_lbl)
 
 	var btn_exp_dir := Button.new()
-	btn_exp_dir.text = "📂 MCP Exports Folder"
+	btn_exp_dir.text = "Exports folder"
+	StudioTheme.set_icon(btn_exp_dir, "folder")
 	btn_exp_dir.pressed.connect(func() -> void:
 		var exp_dir: String = McpPathGuard.get_exports_dir_abs()
 		if OS.shell_show_in_file_manager(exp_dir, true) != OK:
@@ -336,7 +337,7 @@ func _build_general_app_settings_card(parent: VBoxContainer) -> void:
 	card.add_child(chk_release_on_type)
 
 	chk_ghost_mode = CheckBox.new()
-	chk_ghost_mode.text = "Ghost Mode active (passes clicks through the character with the 👻 exit button)"
+	chk_ghost_mode.text = "Ghost mode: clicks pass through the pet"
 	chk_ghost_mode.toggled.connect(func(on: bool) -> void:
 		if _updating_ui or overlay_app == null:
 			return
@@ -356,14 +357,16 @@ func _build_general_app_settings_card(parent: VBoxContainer) -> void:
 	card.add_child(btns_row)
 
 	var b_pets := Button.new()
-	b_pets.text = "📂 Open Pets Folder"
+	b_pets.text = "Open pets folder"
+	StudioTheme.set_icon(b_pets, "folder")
 	b_pets.pressed.connect(func() -> void:
 		PetPackIO.open_pets_folder("")
 	)
 	btns_row.add_child(b_pets)
 
 	var b_rst := Button.new()
-	b_rst.text = "🔄 Reset Session Counters"
+	b_rst.text = "Reset session counters"
+	StudioTheme.set_icon(b_rst, "refresh")
 	b_rst.pressed.connect(func() -> void:
 		if overlay_app != null and overlay_app.metrics != null:
 			overlay_app.metrics.reset_session_counters()
@@ -372,7 +375,7 @@ func _build_general_app_settings_card(parent: VBoxContainer) -> void:
 	btns_row.add_child(b_rst)
 
 func _build_installation_guides_card(parent: VBoxContainer) -> void:
-	var card := StudioTheme.make_card(parent, "Manual MCP Installation Guide (Codex and Antigravity)", StudioTheme.ACCENT_AMBER)
+	var card := StudioTheme.make_card(parent, "Connect Codex or Antigravity", StudioTheme.ACCENT_AMBER)
 
 	var notice := Label.new()
 	notice.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
@@ -380,7 +383,7 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	notice.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
 	notice.text = (
 		"The app leaves ~/.codex and ~/.gemini unchanged. " +
-		"Register the bridge once in your client. To grant access, select '🔌 Enable MCP in Studio' on the left."
+		"Register the bridge once in your client. To grant access, press Enable MCP on this page."
 	)
 	card.add_child(notice)
 
@@ -388,13 +391,14 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	var codex_hdr := HBoxContainer.new()
 	card.add_child(codex_hdr)
 	var clbl := Label.new()
-	clbl.text = "1. Install in OpenAI Codex CLI (Option A: CLI Command · Option B: ~/.codex/config.toml)"
+	clbl.text = "1. Codex CLI: run this command"
 	clbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	clbl.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
 	codex_hdr.add_child(clbl)
 
 	var btn_cp_cmd := Button.new()
-	btn_cp_cmd.text = "📋 Copy Codex Command"
+	btn_cp_cmd.text = "Copy command"
+	StudioTheme.set_icon(btn_cp_cmd, "copy")
 	StudioTheme.style_button(btn_cp_cmd, "primary")
 	btn_cp_cmd.pressed.connect(func() -> void:
 		DisplayServer.clipboard_set(codex_cmd_edit.text.strip_edges())
@@ -410,14 +414,15 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	var toml_hdr := HBoxContainer.new()
 	card.add_child(toml_hdr)
 	var tlbl := Label.new()
-	tlbl.text = "Or manually add this block to ~/.codex/config.toml:"
+	tlbl.text = "Or add this block to ~/.codex/config.toml"
 	tlbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	tlbl.add_theme_font_size_override("font_size", 11)
 	tlbl.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	toml_hdr.add_child(tlbl)
 
 	var btn_cp_toml := Button.new()
-	btn_cp_toml.text = "📋 Copy TOML"
+	btn_cp_toml.text = "Copy TOML"
+	StudioTheme.set_icon(btn_cp_toml, "copy")
 	btn_cp_toml.pressed.connect(func() -> void:
 		DisplayServer.clipboard_set(codex_toml_edit.text.strip_edges())
 		_emit_fb("TOML block for ~/.codex/config.toml copied to clipboard.", "success")
@@ -435,13 +440,14 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	var agy_hdr := HBoxContainer.new()
 	card.add_child(agy_hdr)
 	var albl := Label.new()
-	albl.text = "2. Install in Google Antigravity (~/.gemini/config/mcp_config.json)"
+	albl.text = "2. Google Antigravity: ~/.gemini/config/mcp_config.json"
 	albl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	albl.add_theme_color_override("font_color", StudioTheme.ACCENT_CYAN)
 	agy_hdr.add_child(albl)
 
 	var btn_cp_agy := Button.new()
-	btn_cp_agy.text = "📋 Copy Antigravity JSON"
+	btn_cp_agy.text = "Copy JSON"
+	StudioTheme.set_icon(btn_cp_agy, "copy")
 	StudioTheme.style_button(btn_cp_agy, "primary")
 	btn_cp_agy.pressed.connect(func() -> void:
 		DisplayServer.clipboard_set(antigravity_json_edit.text.strip_edges())
@@ -455,7 +461,7 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	agy_steps.add_theme_color_override("font_color", StudioTheme.TEXT_MUTED)
 	agy_steps.text = (
 		"Edit ~/.gemini/config/mcp_config.json and add the entry 'pet-studio' inside 'mcpServers', " +
-		"then check Additional Options (...) → MCP Servers in Antigravity. Only the Python 3 standard library is required."
+		"then open Additional Options (...) > MCP Servers in Antigravity. The bridge needs only the Python 3 standard library."
 	)
 	card.add_child(agy_steps)
 
@@ -469,7 +475,7 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	doc_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	doc_hint.add_theme_font_size_override("font_size", 11)
 	doc_hint.add_theme_color_override("font_color", StudioTheme.ACCENT_EMERALD)
-	doc_hint.text = "📄 MCP setup and example prompts · docs/281226_overlay_mascotas_linux_godot/mcp_setup_and_usage.md"
+	doc_hint.text = "Setup and example prompts: docs/281226_overlay_mascotas_linux_godot/mcp_setup_and_usage.md"
 	card.add_child(doc_hint)
 
 func _on_toggle_mcp_pressed() -> void:
@@ -509,17 +515,17 @@ func refresh_all() -> void:
 		chk_auto_save_overlay.set_pressed_no_signal(mcp_service.auto_save_overlay)
 
 		if is_on:
-			mcp_status_badge.text = "🟢 MCP ACTIVE — Listening on private UNIX socket (0600)"
+			mcp_status_badge.text = "On. Listening on a private UNIX socket (0600)."
 			mcp_status_badge.add_theme_color_override("font_color", StudioTheme.ACCENT_EMERALD)
 			mcp_status_panel.add_theme_stylebox_override("panel", StudioTheme.make_box(Color(0.04, 0.22, 0.16, 0.72), StudioTheme.ACCENT_EMERALD, 7, 1, Vector2(12, 8)))
-			mcp_toggle_btn.text = "⏹ Disable MCP in Studio"
+			mcp_toggle_btn.text = "Disable MCP"
 			StudioTheme.style_button(mcp_toggle_btn, "danger")
 		else:
 			var err_s: String = str(st.get("last_error", ""))
-			mcp_status_badge.text = ("✖ Error: " + err_s) if not err_s.is_empty() else "⚪ MCP OFF — No open sockets"
+			mcp_status_badge.text = ("Could not start: " + err_s) if not err_s.is_empty() else "Off. No sockets are open."
 			mcp_status_badge.add_theme_color_override("font_color", StudioTheme.ACCENT_ROSE if not err_s.is_empty() else StudioTheme.TEXT_MUTED)
 			mcp_status_panel.add_theme_stylebox_override("panel", StudioTheme.make_box(StudioTheme.BG_INPUT, StudioTheme.BORDER_SUBTLE, 7, 1, Vector2(12, 8)))
-			mcp_toggle_btn.text = "🔌 Enable MCP in Studio"
+			mcp_toggle_btn.text = "Enable MCP"
 			StudioTheme.style_button(mcp_toggle_btn, "primary")
 
 	socket_path_edit.text = sock_p
@@ -572,19 +578,19 @@ func _refresh_activity_log() -> void:
 	activity_list.clear()
 	if mcp_service == null:
 		return
-	requests_count_lbl.text = "MCP activity in this session (%d requests processed):" % mcp_service.total_requests_served
+	requests_count_lbl.text = "MCP activity in this session (%d requests)" % mcp_service.total_requests_served
 	if mcp_service.activity_log.is_empty():
 		activity_list.add_item("No MCP activity recorded yet.")
 		return
 	for entry in mcp_service.activity_log:
-		var mark: String = "✔" if bool(entry.get("ok", true)) else "✖"
-		activity_list.add_item("[%s] %s %s — %s (%.1f ms)" % [
+		var ok := bool(entry.get("ok", true))
+		var row := activity_list.add_item("%s   %s: %s (%.1f ms)" % [
 			str(entry.get("time", "")),
-			mark,
 			str(entry.get("method", "")),
 			str(entry.get("summary", "")),
 			float(entry.get("ms", 0.0))
-		])
+		], StudioTheme.Icons.get_icon("done" if ok else "error"))
+		activity_list.set_item_icon_modulate(row, StudioTheme.ACCENT_EMERALD if ok else StudioTheme.ACCENT_ROSE)
 
 func _emit_fb(msg: String, lvl: String) -> void:
 	feedback_requested.emit(msg, lvl)

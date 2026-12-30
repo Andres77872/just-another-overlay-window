@@ -52,6 +52,7 @@ var _press_started_on_pet := false
 var _press_start_mouse := Vector2i.ZERO
 
 func _ready() -> void:
+	get_tree().auto_accept_quit = false
 	get_viewport().transparent_bg = true
 	DisplayServer.window_set_title("Just Another Overlay Window")
 	DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_TRANSPARENT, true)
@@ -205,17 +206,17 @@ func _build_overlay_ui() -> void:
 	studio_btn = Button.new()
 	studio_btn.text = "Studio"
 	studio_btn.focus_mode = Control.FOCUS_NONE
-	studio_btn.tooltip_text = "Open Pet Studio (create, edit, view, and import .petpack packages)"
+	studio_btn.tooltip_text = "Open Pet Studio to create, edit and import pets"
 	studio_btn.add_theme_font_size_override("font_size", 11)
 	StudioTheme.style_button(studio_btn, "primary")
 	studio_btn.pressed.connect(func() -> void: open_pet_studio(false))
 	hbox.add_child(studio_btn)
 
 	menu_btn = Button.new()
-	menu_btn.text = "☰"
+	StudioTheme.set_icon(menu_btn, "menu")
 	menu_btn.focus_mode = Control.FOCUS_NONE
-	menu_btn.tooltip_text = "Pet menu, animations, scale, and ghost mode"
-	menu_btn.add_theme_font_size_override("font_size", 13)
+	menu_btn.tooltip_text = "Pets, animations, size and ghost mode"
+	menu_btn.accessibility_name = "Pet menu"
 	StudioTheme.style_button(menu_btn, "ghost")
 	menu_btn.pressed.connect(_open_context_menu_near_window)
 	hbox.add_child(menu_btn)
@@ -223,7 +224,8 @@ func _build_overlay_ui() -> void:
 	# Crisp corner button visible ONLY in Ghost Mode so user can unlock with 1 click
 	ghost_unlock_btn = Button.new()
 	ghost_unlock_btn.theme = shared_theme
-	ghost_unlock_btn.text = "👻 Exit"
+	ghost_unlock_btn.text = "Exit"
+	StudioTheme.set_icon(ghost_unlock_btn, "ghost")
 	ghost_unlock_btn.position = Vector2(246, 8)
 	ghost_unlock_btn.size = Vector2(66, 28)
 	ghost_unlock_btn.visible = false
@@ -376,6 +378,8 @@ func _update_passthrough_now() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_MOUSE_EXIT and behavior != null:
 		behavior.on_pet_pointer_moved(Vector2(-999, -999), false)
+	elif what == NOTIFICATION_WM_CLOSE_REQUEST:
+		request_quit()
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton:
@@ -413,9 +417,10 @@ func _refresh_hud(snap: Dictionary) -> void:
 	var k_today := int(snap.get("keys_today", 0))
 	var c_today := int(snap.get("clicks_today", 0))
 	var kpm := int(round(behavior.current_kpm))
-	var counts := "%d keys · %d clicks" % [k_today, c_today]
+	var counts := "%s · %s" % [StudioTheme.count(k_today, "key"), StudioTheme.count(c_today, "click")]
 	hud_label.tooltip_text = counts
-	hud_label.text = "%s keys · %s clicks" % [_short_count(k_today), _short_count(c_today)]
+	hud_label.text = "%s %s · %s %s" % [_short_count(k_today), "key" if k_today == 1 else "keys",
+		_short_count(c_today), "click" if c_today == 1 else "clicks"]
 	var font_size := 12 if hud_label.text.length() <= 17 else (11 if hud_label.text.length() <= 20 else 10)
 	if hud_label.get_theme_font_size("font_size") != font_size:
 		hud_label.add_theme_font_size_override("font_size", font_size)
@@ -432,7 +437,7 @@ func _refresh_hud(snap: Dictionary) -> void:
 		lock_badge_btn.visible = show_lock
 		if show_lock:
 			var name_text := behavior.manual_clip.capitalize()
-			lock_badge_btn.text = "🔒 %s  ✕" % name_text
+			lock_badge_btn.text = "%s  ×" % name_text
 			lock_badge_btn.tooltip_text = "%s · Click to resume automatic reactions." % name_text
 
 	var ready := metrics.backend_mode in ["evdev_global", "xwayland_xi2"]
@@ -464,6 +469,8 @@ func set_ghost_mode(enabled: bool, pure_100: bool = false) -> void:
 	if not enabled:
 		_refresh_kpm_text_only()
 		_update_passthrough_now()
+	if is_instance_valid(studio_window):
+		studio_window.show_ghost_state(enabled)
 
 func _open_context_menu_near_window() -> void:
 	_open_context_menu_at(DisplayServer.mouse_get_position())
@@ -490,7 +497,7 @@ func _rebuild_context_menus() -> void:
 		pets_submenu.set_item_metadata(i, str(pm["id"]))
 		pets_submenu.set_item_checked(i, str(pm["id"]) == active_pet_id)
 	pets_submenu.add_separator()
-	pets_submenu.add_item("📂 Open Pets Folder...", OPEN_PETS_DIR_SUBMENU_ID)
+	pets_submenu.add_icon_item(StudioTheme.Icons.get_icon("folder"), "Open pets folder", OPEN_PETS_DIR_SUBMENU_ID)
 
 	# Populate animations of active pet (with tags hint if present)
 	anims_submenu.add_radio_check_item("Automatic (Reactive)", 0)
@@ -511,35 +518,38 @@ func _rebuild_context_menus() -> void:
 		scale_submenu.set_item_checked(i, absf(user_scale_mul - mul) < 0.05)
 
 	var pet_title := str(rig.manifest.get("name", active_pet_id))
-	context_menu.add_item("✦ %s  (%s)" % [pet_title, behavior._current_posture_clip], 100)
+	context_menu.add_item("%s  ·  %s" % [pet_title, behavior._current_posture_clip], 100)
 	context_menu.set_item_disabled(context_menu.get_item_index(100), true)
 	context_menu.add_separator()
 	context_menu.add_submenu_node_item("Change pet", pets_submenu, 1)
-	context_menu.add_submenu_node_item("Select animation", anims_submenu, 2)
-	context_menu.add_submenu_node_item("Screen size", scale_submenu, 3)
+	context_menu.add_submenu_node_item("Play animation", anims_submenu, 2)
+	context_menu.add_submenu_node_item("Size", scale_submenu, 3)
 	if rig is CharacterRigRuntime and rig.has_accessories():
 		context_menu.add_check_item("Show accessories", 23)
 		context_menu.set_item_checked(context_menu.get_item_index(23),not _without_accessories.has(active_pet_id))
 	context_menu.add_separator()
-	context_menu.add_item("Open Pet Studio (Editor / Multi-Grid / .petpack)...", 10)
-	var mcp_state_txt := "🟢 Active" if (mcp_service != null and mcp_service.enabled) else "Disabled"
-	context_menu.add_item("⚙ Settings and Studio MCP (%s)..." % mcp_state_txt, 12)
-	context_menu.add_item("Open Pets Folder...", 11)
+	var icons := StudioTheme.Icons
+	context_menu.add_icon_item(icons.get_icon("rename"), "Open Pet Studio", 10)
+	var mcp_state_txt := "on" if (mcp_service != null and mcp_service.enabled) else "off"
+	context_menu.add_icon_item(icons.get_icon("sliders"), "Settings  ·  Studio MCP is %s" % mcp_state_txt, 12)
+	context_menu.add_icon_item(icons.get_icon("folder"), "Open pets folder", 11)
 	context_menu.add_separator()
-	context_menu.add_check_item("Show metrics bar", 20)
+	context_menu.add_check_item("Show activity bar", 20)
 	context_menu.set_item_checked(context_menu.get_item_index(20), show_hud_pill)
-	context_menu.add_check_item("Ghost Mode (click through except for 👻)", 21)
+	context_menu.add_check_item("Ghost: clicks pass through", 21)
+	context_menu.set_item_tooltip(context_menu.item_count - 1, "Only the Exit button in the corner stays clickable")
 	context_menu.set_item_checked(context_menu.get_item_index(21), x11_bridge.ghost_mode and not x11_bridge.pure_ghost_mode)
-	context_menu.add_item("Full Ghost Mode (exit in Studio)", 22)
+	context_menu.add_item("Full ghost: turn it off in the Studio", 22)
 	context_menu.add_separator()
 	var snap := metrics.get_snapshot()
-	context_menu.add_item("Today: %d keystrokes · %d clicks  (All-time keystrokes: %d)" % [
-		int(snap["keys_today"]), int(snap["clicks_today"]), int(snap["keys_lifetime"])
+	context_menu.add_item("Today %s · %s   /   All time %s" % [
+		StudioTheme.count(int(snap["keys_today"]), "key"), StudioTheme.count(int(snap["clicks_today"]), "click"),
+		StudioTheme.count(int(snap["keys_lifetime"]), "key")
 	], 30)
 	context_menu.set_item_disabled(context_menu.get_item_index(30), true)
-	context_menu.add_item("Reset counters for this session", 31)
+	context_menu.add_item("Reset session counters", 31)
 	context_menu.add_separator()
-	context_menu.add_item("Close Overlay", 99)
+	context_menu.add_icon_item(icons.get_icon("close"), "Quit", 99)
 
 func _sprite_group(tags: Array) -> String:
 	if "break" in tags or "sleep" in tags:
@@ -652,8 +662,19 @@ func _on_context_menu_id(id: int) -> void:
 		31:
 			metrics.reset_session_counters()
 		99:
-			metrics.flush_stats_to_disk()
-			get_tree().quit()
+			request_quit()
+
+## The Studio lives in this process. Closing the overlay closes it too, so
+## unsaved work gets the same question as closing the Studio window.
+func request_quit() -> void:
+	var quit := func() -> void:
+		metrics.flush_stats_to_disk()
+		get_tree().quit()
+	if is_instance_valid(studio_window) and not studio_window.is_queued_for_deletion():
+		studio_window.grab_focus()
+		studio_window.request_close(quit)
+	else:
+		quit.call()
 
 func open_pets_folder(dry_run: bool = false) -> Dictionary:
 	return PetPackIO.open_pets_folder("", dry_run)
@@ -668,6 +689,7 @@ func open_pet_studio(open_settings: bool = false) -> void:
 	studio_window = PetStudioWindowScript.new()
 	add_child(studio_window)
 	studio_window.setup_studio(self, active_pet_id)
+	studio_window.show_ghost_state(x11_bridge.ghost_mode)
 	if open_settings:
 		studio_window.switch_workspace_mode(PetStudioWindow.WorkspaceMode.SETTINGS)
 	studio_window.tree_exited.connect(func() -> void:

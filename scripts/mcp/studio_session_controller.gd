@@ -277,7 +277,7 @@ func _commit_pet_mutation(ctx: Dictionary, summary: String, force_save: bool = f
 				st.canvas_3d_view.sync_orbit_from_manifest_camera()
 			st._refresh_all_ui()
 			st._mark_dirty(dirty)
-			st._set_feedback("🔌 MCP: " + summary, "success")
+			st._set_feedback("MCP: " + summary, "success")
 
 	if should_save and overlay_app != null:
 		if force_activate or str(overlay_app.active_pet_id) == pid:
@@ -1052,7 +1052,7 @@ func _cmd_pet_create(params: Dictionary) -> Dictionary:
 		st.load_pet_for_editing(new_id, false)
 		if st.editing_pet_id != new_id:
 			return {"ok": false, "error": "Could not open the created pet.", "pet_id": new_id}
-		st._set_feedback("🔌 MCP: Pet '%s' (%s) created." % [raw_name, new_id], "success")
+		st._set_feedback("MCP: Pet '%s' (%s) created." % [raw_name, new_id], "success")
 	if activate_ovl and overlay_app != null and not overlay_app.load_and_activate_pet(new_id):
 		return {"ok": false, "error": "Could not activate the created pet.", "pet_id": new_id}
 
@@ -1669,6 +1669,8 @@ func _cmd_art_edit_frame(params: Dictionary) -> Dictionary:
 			if added.is_empty():
 				return {"ok": false, "error": "Could not duplicate the cell."}
 			result.new_variant = added[0]
+			if mcp_service != null and mcp_service.auto_save_overlay and not st._save_working_pet():
+				return {"ok": false, "error": st.feedback_lbl.text}
 		_:
 			return {"ok": false, "error": "Unknown cell action."}
 	result.pending = editor.drafts.count(st.editing_pet_id)
@@ -2327,7 +2329,6 @@ func _cmd_anim_scrub_or_play(params: Dictionary) -> Dictionary:
 			seconds = float(roundi(st.scrub_time * fps) + int(params.step_frames)) / fps
 		var t: float = clampf(seconds, 0.0, float(clips[cname].get("duration", 1.0)))
 		st.is_playing_clip_preview = false
-		st.play_clip_btn.text = "▶ Play"
 		st.scrub_time = t
 		if params.has("onion_skin"):
 			if st._is_3d_pet() and st.canvas_3d_view != null:

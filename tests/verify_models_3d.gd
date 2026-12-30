@@ -42,6 +42,7 @@ func _run() -> void:
 	await _replacement_and_missing_asset()
 	check(app.load_and_activate_pet("crt_bot_09") and not app.rig.is_3d_rig(), "Return to 2D overlay")
 	print("PET_TEST_OK" if failures == 0 else "PET_TEST_FAIL", " · ", checks, " checks · ", failures, " failures")
+	studio._mark_dirty(false) # Discard the test edits. Quitting would ask first.
 	app._on_context_menu_id(99)
 
 func _airship() -> void:

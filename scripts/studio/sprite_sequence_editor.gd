@@ -68,7 +68,8 @@ func bind(info: Dictionary) -> void:
 	times.text = _list_text(info.get("durations_ms",[]))
 	origin.text = _list_text(info.get("origin",[0,0]))
 	turn.value = float(info.get("turn_deg_sec", 0))
-	_toggle.text = "Sequence · %d steps · %s" % [PetSchema.SpriteSequence.count(info),driver.get_item_text(driver.selected)]
+	var steps: int = PetSchema.SpriteSequence.count(info)
+	_toggle.text = "Sequence · %d %s · %s" % [steps, "step" if steps == 1 else "steps", driver.get_item_text(driver.selected)]
 	_sync_fields()
 
 func _list_text(values: Array) -> String:

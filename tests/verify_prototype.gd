@@ -227,7 +227,8 @@ func _verify_full_pet_studio_framework() -> void:
 	_assert(not ktimes_del.has(0.60), "Keyframe ◆ deletion in Dope Sheet verified")
 
 	# Test Tab 7 JSON SDK live round-trip validation & global Undo/Redo
-	_assert(not st.json_editor.text.is_empty(), "Framework JSON editor synchronized in real time")
+	st.switch_workspace_mode(PetStudioWindow.WorkspaceMode.JSON_SDK)
+	_assert(not st.json_editor.text.is_empty(), "Framework JSON editor shows the current pet when its workspace opens")
 	st._apply_json_editor_to_manifest()
 	_assert(st.preview_rig.node_entries.size() >= 5, "Live recompilation from JSON Framework verified")
 
@@ -672,7 +673,7 @@ func _verify_in_app_settings_and_mcp_security_and_lifecycle() -> void:
 	var st_cfg: PetStudioWindow = _overlay.studio_window as PetStudioWindow
 	_assert(st_cfg != null and st_cfg.right_tabs.current_tab == PetStudioWindow.WorkspaceMode.SETTINGS, "open_pet_studio(true) opens directly the '⚙ Settings' workspace (Workspace 6)")
 	_assert(not st_cfg.left_stage_pane.visible and not st_cfg.timeline_panel.visible, "Space '⚙ Settings' collapses the sidebar and timeline to utilize 100% of the width")
-	_assert(st_cfg.settings_tab != null and st_cfg._mcp_footer_btn.text == "⚪ MCP: OFF", "StudioSettingsTab mounted and bottom badge shows '⚪ MCP: OFF'")
+	_assert(st_cfg.settings_tab != null and st_cfg._mcp_footer_btn.text == "MCP: OFF", "StudioSettingsTab mounted and bottom badge shows 'MCP: OFF'")
 
 	var codex_guide := st_cfg.settings_tab.codex_cmd_edit.text
 	var codex_toml := st_cfg.settings_tab.codex_toml_edit.text
@@ -683,7 +684,7 @@ func _verify_in_app_settings_and_mcp_security_and_lifecycle() -> void:
 
 	# Toggle ON via in-app Settings button -> verify UDS socket 0600 creation
 	st_cfg.settings_tab._on_toggle_mcp_pressed()
-	_assert(svc.enabled and svc._server.is_listening() and st_cfg._mcp_footer_btn.text == "🟢 MCP: ON", "Button in Settings activates UDSServer in live mode and updates badge to '🟢 MCP: ON'")
+	_assert(svc.enabled and svc._server.is_listening() and st_cfg._mcp_footer_btn.text == "MCP: ON", "Button in Settings activates UDSServer in live mode and updates badge to 'MCP: ON'")
 	var perm_out := []
 	OS.execute("stat", PackedStringArray(["-c", "%a", iso_mcp_sock]), perm_out, true)
 	var perm_str := "".join(PackedStringArray(perm_out)).strip_edges()
@@ -691,7 +692,7 @@ func _verify_in_app_settings_and_mcp_security_and_lifecycle() -> void:
 
 	# Toggle OFF via in-app Settings button -> verify socket closed and unlinked
 	st_cfg.settings_tab._on_toggle_mcp_pressed()
-	_assert(not svc.enabled and not svc._server.is_listening() and st_cfg._mcp_footer_btn.text == "⚪ MCP: OFF", "Button in Settings deactivates UDSServer in live mode and reverts to '⚪ MCP: OFF'")
+	_assert(not svc.enabled and not svc._server.is_listening() and st_cfg._mcp_footer_btn.text == "MCP: OFF", "Button in Settings deactivates UDSServer in live mode and reverts to 'MCP: OFF'")
 	_assert(not svc._socket_entry_exists(iso_mcp_sock), "Disabling MCP cleanly removes the UNIX socket file from disk")
 
 	OS.set_environment("PET_STUDIO_MCP_SOCKET", prev_env)

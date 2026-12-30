@@ -69,7 +69,7 @@ func _build_ui() -> void:
 	add_child(root)
 
 	# 1. Model, Camera & Lighting Card
-	var c_cam := StudioTheme.make_card(root, "3D Model (VRM / GLB), Camera and Lighting", StudioTheme.ACCENT_CYAN, true)
+	var c_cam := StudioTheme.make_card(root, "Model, camera and light", StudioTheme.ACCENT_CYAN, true)
 	model_summary_lbl = Label.new()
 	model_summary_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	model_summary_lbl.add_theme_font_size_override("font_size", 11)
@@ -81,10 +81,9 @@ func _build_ui() -> void:
 	io_btns.add_theme_constant_override("v_separation", 5)
 	c_cam.add_child(io_btns)
 
-	_add_btn(io_btns, "📥 Change .vrm/.glb", func() -> void: request_replace_3d_model.emit())
-	_clip_button = _add_btn(io_btns, "🎞 + Clip .vrma/.glb", func() -> void: request_import_vrma_clip.emit())
-	var b_exp := _add_btn(io_btns, "📤 Export .glb Baked", func() -> void: request_export_baked_glb.emit())
-	StudioTheme.style_button(b_exp, "primary")
+	StudioTheme.add_button(io_btns, "Change model…", func() -> void: request_replace_3d_model.emit(), "cube", "Replace the .vrm or .glb and keep the animations that fit")
+	_clip_button = StudioTheme.add_button(io_btns, "Import animation…", func() -> void: request_import_vrma_clip.emit(), "import", "Add the animations of a .vrma or .glb file")
+	StudioTheme.add_button(io_btns, "Export .glb…", func() -> void: request_export_baked_glb.emit(), "export", "Save the model and its animations for other 3D programs")
 
 	var cam_grid := GridContainer.new()
 	cam_grid.columns = 4
@@ -93,43 +92,43 @@ func _build_ui() -> void:
 	cam_grid.add_theme_constant_override("v_separation", 5)
 	c_cam.add_child(cam_grid)
 
-	fov_spin = _make_spin(12.0, 85.0, 1.0, func() -> void: _on_cam_or_light_changed(false))
-	_add_lbl(cam_grid, "FOV °:", fov_spin)
-	outline_spin = _make_spin(0.0, 3.0, 0.1, func() -> void: _on_cam_or_light_changed(true))
-	_add_lbl(cam_grid, "MToon outline:", outline_spin)
-	key_light_spin = _make_spin(0.0, 3.5, 0.05, func() -> void: _on_cam_or_light_changed(false))
-	_add_lbl(cam_grid, "Key Light:", key_light_spin)
-	amb_light_spin = _make_spin(0.0, 2.5, 0.05, func() -> void: _on_cam_or_light_changed(false))
-	_add_lbl(cam_grid, "Environment:", amb_light_spin)
+	fov_spin = StudioTheme.make_spin(12.0, 85.0, 1.0, func() -> void: _on_cam_or_light_changed(false))
+	StudioTheme.add_labeled(cam_grid, "Lens °", fov_spin)
+	outline_spin = StudioTheme.make_spin(0.0, 3.0, 0.1, func() -> void: _on_cam_or_light_changed(true))
+	StudioTheme.add_labeled(cam_grid, "Outline", outline_spin)
+	key_light_spin = StudioTheme.make_spin(0.0, 3.5, 0.05, func() -> void: _on_cam_or_light_changed(false))
+	StudioTheme.add_labeled(cam_grid, "Main light", key_light_spin)
+	amb_light_spin = StudioTheme.make_spin(0.0, 2.5, 0.05, func() -> void: _on_cam_or_light_changed(false))
+	StudioTheme.add_labeled(cam_grid, "Ambient", amb_light_spin)
 
 	shadow_chk = CheckBox.new()
-	shadow_chk.text = "Soft shadow disk under the pet"
+	shadow_chk.text = "Soft shadow under the pet"
 	shadow_chk.toggled.connect(func(_b: bool) -> void: _on_cam_or_light_changed(false))
 	c_cam.add_child(shadow_chk)
 
 	# 2. Reactive 3D Modifiers & SpringBones Card
-	var c_reac := StudioTheme.make_card(root, "Reactive 3D Modifiers and SpringBones", StudioTheme.ACCENT_EMERALD, true)
+	var c_reac := StudioTheme.make_card(root, "Automatic movement", StudioTheme.ACCENT_EMERALD, true)
 	_reactive_card = c_reac.get_parent()
 
 	var r_la := HBoxContainer.new()
 	r_la.add_theme_constant_override("separation", 8)
 	c_reac.add_child(r_la)
 	look_at_chk = CheckBox.new()
-	look_at_chk.text = "Look at cursor (LookAt 3D)"
+	look_at_chk.text = "Look at the pointer"
 	look_at_chk.toggled.connect(func(_b: bool) -> void: _on_reactive_changed(true))
 	r_la.add_child(look_at_chk)
-	look_inf_spin = _make_spin(0.0, 1.0, 0.05, func() -> void: _on_reactive_changed(true))
-	_add_lbl(r_la, "Weight:", look_inf_spin)
+	look_inf_spin = StudioTheme.make_spin(0.0, 1.0, 0.05, func() -> void: _on_reactive_changed(true))
+	StudioTheme.add_labeled(r_la, "Amount", look_inf_spin)
 
 	var r_ik := HBoxContainer.new()
 	r_ik.add_theme_constant_override("separation", 8)
 	c_reac.add_child(r_ik)
 	typing_ik_chk = CheckBox.new()
-	typing_ik_chk.text = "Bi-manual IK typing (TwoBoneIK3D)"
+	typing_ik_chk.text = "Hands follow your typing"
 	typing_ik_chk.toggled.connect(func(_b: bool) -> void: _on_reactive_changed(true))
 	r_ik.add_child(typing_ik_chk)
-	drag_force_spin = _make_spin(0.0, 0.03, 0.0005, func() -> void: _on_reactive_changed(false))
-	_add_lbl(r_ik, "Drag Inertia:", drag_force_spin)
+	drag_force_spin = StudioTheme.make_spin(0.0, 0.03, 0.0005, func() -> void: _on_reactive_changed(false))
+	StudioTheme.add_labeled(r_ik, "Sway when dragged", drag_force_spin)
 
 	var sp_row := HBoxContainer.new()
 	sp_row.add_theme_constant_override("separation", 5)
@@ -144,13 +143,13 @@ func _build_ui() -> void:
 	sp_end_opt.clip_text = true
 	sp_end_opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	sp_row.add_child(sp_end_opt)
-	sp_stiff_spin = _make_spin(0.1, 5.0, 0.1, Callable())
+	sp_stiff_spin = StudioTheme.make_spin(0.1, 5.0, 0.1, Callable())
 	sp_stiff_spin.value = 1.2
 	sp_row.add_child(sp_stiff_spin)
-	_add_btn(sp_row, "+ Spring", _add_extra_spring_chain).tooltip_text = "Add physical chain SpringBoneSimulator3D between selected bones"
+	StudioTheme.add_button(sp_row, "Add spring", _add_extra_spring_chain, "plus", "Make the bones between these two swing, for hair, ears or a tail. The number is the stiffness.")
 
 	# 3. Bone FK Quaternion <-> Euler Pose Card
-	var c_pose := StudioTheme.make_card(root, "Pose of selected bone", StudioTheme.ACCENT_AMBER, true)
+	var c_pose := StudioTheme.make_card(root, "Selected bone", StudioTheme.ACCENT_AMBER, true)
 	_pose_card = c_pose.get_parent()
 	bone_title_lbl = Label.new()
 	bone_title_lbl.text = "Select a bone"
@@ -165,22 +164,22 @@ func _build_ui() -> void:
 	egrid.add_theme_constant_override("h_separation", 6)
 	c_pose.add_child(egrid)
 
-	rot_x_spin = _make_spin(-360.0, 360.0, 0.01, _on_euler_spins_edited)
-	_add_lbl(egrid, "X°:", rot_x_spin)
-	rot_y_spin = _make_spin(-360.0, 360.0, 0.01, _on_euler_spins_edited)
-	_add_lbl(egrid, "Y°:", rot_y_spin)
-	rot_z_spin = _make_spin(-360.0, 360.0, 0.01, _on_euler_spins_edited)
-	_add_lbl(egrid, "Z°:", rot_z_spin)
+	rot_x_spin = StudioTheme.make_spin(-360.0, 360.0, 0.01, _on_euler_spins_edited)
+	StudioTheme.add_labeled(egrid, "X°:", rot_x_spin)
+	rot_y_spin = StudioTheme.make_spin(-360.0, 360.0, 0.01, _on_euler_spins_edited)
+	StudioTheme.add_labeled(egrid, "Y°:", rot_y_spin)
+	rot_z_spin = StudioTheme.make_spin(-360.0, 360.0, 0.01, _on_euler_spins_edited)
+	StudioTheme.add_labeled(egrid, "Z°:", rot_z_spin)
 
 	_position_row.columns = 6
 	_position_row.add_theme_constant_override("h_separation", 6)
 	c_pose.add_child(_position_row)
 	for axis in ["X", "Y", "Z"]:
-		var position_spin := _make_spin(-20.0, 20.0, 0.0001, _on_position_changed)
+		var position_spin := StudioTheme.make_spin(-20.0, 20.0, 0.0001, _on_position_changed)
 		_xyz.append(position_spin)
 		position_spin.accessibility_name = "Hip position at " + axis + " in meters"
 		position_spin.tooltip_text = position_spin.accessibility_name
-		_add_lbl(_position_row, axis + " m", position_spin)
+		StudioTheme.add_labeled(_position_row, axis + " m", position_spin)
 	for i in 3:
 		[rot_x_spin, rot_y_spin, rot_z_spin][i].accessibility_name = "Rotation " + ["X", "Y", "Z"][i] + " in degrees"
 
@@ -189,20 +188,17 @@ func _build_ui() -> void:
 	pbtns.add_theme_constant_override("v_separation", 5)
 	c_pose.add_child(pbtns)
 
-	var b_rec := _add_btn(pbtns, "● Record bone pose", _emit_record_current_bone)
-	StudioTheme.style_button(b_rec, "record")
-	_add_btn(pbtns, "⎘ Copy", _copy_bone_quat)
-	_add_btn(pbtns, "📋 Paste", _paste_bone_quat)
-	_add_btn(pbtns, "⇄ Mirror L⇄R", _mirror_bone_lr).tooltip_text = "Mirror the current rotation to the opposite symmetric bone (Left ⇄ Right)"
-	_add_btn(pbtns, "🧍 Rest Pose", _reset_selected_bone_to_rest)
-	var b_clr := _add_btn(pbtns, "🗑 Clear Track", func() -> void:
+	StudioTheme.add_button(pbtns, "Record", _emit_record_current_bone, "record", "Save a keyframe of this bone at the current time", "record")
+	StudioTheme.add_button(pbtns, "Copy", _copy_bone_quat, "copy", "Copy the rotation of this bone")
+	StudioTheme.add_button(pbtns, "Paste", _paste_bone_quat, "paste", "Paste the copied rotation here")
+	StudioTheme.add_button(pbtns, "Mirror", _mirror_bone_lr, "mirror", "Give this rotation, mirrored, to the same bone of the other side")
+	StudioTheme.add_button(pbtns, "Rest", _reset_selected_bone_to_rest, "rig", "Put this bone in its rest pose")
+	StudioTheme.add_button(pbtns, "Clear keys", func() -> void:
 		if not selected_bone_name.is_empty():
-			bone_tracks_cleared.emit(selected_bone_name)
-	)
-	StudioTheme.style_button(b_clr, "danger")
+			bone_tracks_cleared.emit(selected_bone_name), "trash", "Delete every keyframe of this bone in the clip", "danger")
 
 	# 4. Facial Expressions & Morph Targets Card
-	var c_expr := StudioTheme.make_card(root, "VRM and BlendShapes Facial Expressions", StudioTheme.ACCENT_MAGENTA, true)
+	var c_expr := StudioTheme.make_card(root, "Face expressions", StudioTheme.ACCENT_MAGENTA, true)
 	_expressions_card = c_expr.get_parent()
 	expression_filter.clear_button_enabled = true
 	expression_filter.text_changed.connect(_filter_expressions)
@@ -372,10 +368,7 @@ func _rebuild_expression_sliders() -> void:
 		row.add_child(sl)
 		row.add_child(val_l)
 
-		var kbtn := _add_btn(row, "◆", func() -> void:
-			expression_weight_edited.emit(cur_expr, sl.value, true)
-		)
-		kbtn.tooltip_text = "Record keyframe ◆ for the expression '%s' at current time t"
+		var kbtn := StudioTheme.add_button(row, "", func() -> void: expression_weight_edited.emit(cur_expr, sl.value, true), "record", "Save a keyframe of %s at the current time" % ename, "record")
 		kbtn.accessibility_name = "Record keyframe of " + ename
 		_expr_slider_map[ename] = sl
 
@@ -518,28 +511,3 @@ func _reset_selected_bone_to_rest() -> void:
 		rig_3d.skeleton.set_bone_pose_rotation(bi, rq)
 		sample_current_bone_and_expressions()
 		bone_pose_recorded.emit(selected_bone_name, rq)
-
-func _make_spin(min_v: float, max_v: float, step_v: float, cb: Callable) -> SpinBox:
-	var sb := SpinBox.new()
-	sb.min_value = min_v
-	sb.max_value = max_v
-	sb.step = step_v
-	sb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if cb.is_valid():
-		sb.value_changed.connect(func(_v: float) -> void: cb.call())
-	return sb
-
-func _add_lbl(parent: Control, txt: String, widget: Control) -> void:
-	var l := Label.new()
-	l.text = txt
-	l.add_theme_color_override("font_color", StudioTheme.TEXT_SECONDARY)
-	parent.add_child(l)
-	if widget != null:
-		parent.add_child(widget)
-
-func _add_btn(parent: Control, txt: String, cb: Callable) -> Button:
-	var b := Button.new()
-	b.text = txt
-	b.pressed.connect(cb)
-	parent.add_child(b)
-	return b

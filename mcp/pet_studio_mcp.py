@@ -969,7 +969,7 @@ def call_godot_uds(method: str, params: dict[str, Any]) -> dict[str, Any]:
             "error": (
                 "Pet Studio MCP is off or the application is closed. "
                 "Open Just Another Overlay Window, go to Pet Studio → ⚙ Settings (Ctrl+7), "
-                "and select '🔌 Enable MCP in Studio'."
+                "and select 'Enable MCP'."
             ),
         }
 
@@ -994,7 +994,7 @@ def call_godot_uds(method: str, params: dict[str, Any]) -> dict[str, Any]:
             "mcp_inactive": True,
             "error": (
                 "No active instance is listening on the local MCP socket. "
-                "In ⚙ Settings, select '🔌 Enable MCP in Studio'."
+                "In ⚙ Settings, select 'Enable MCP'."
             ),
         }
     except socket.timeout:
@@ -1091,7 +1091,7 @@ def handle_rpc_request(msg: dict[str, Any]) -> dict[str, Any] | None:
                     "Local MCP server for Just Another Overlay Window (Pet Studio). "
                     "Allows creating and managing 2D/3D pets, sprites, complex animations, boolean triggers, and .petpack packages. "
                     "Built-in pets are read-only. To customize them, use pet_create with mode='duplicate' and source_pet_id. "
-                    "To grant access, open ⚙ Settings and select '🔌 Enable MCP in Studio'."
+                    "To grant access, open ⚙ Settings and select 'Enable MCP'."
                 ),
             },
         }

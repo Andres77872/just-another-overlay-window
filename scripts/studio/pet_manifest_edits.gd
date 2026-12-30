@@ -197,3 +197,190 @@ static func add_animation(candidate: Dictionary, models: Dictionary, rig: Charac
 		candidate.clips[id].source = "vrma"
 	aliases[rel] = names
 	return {"ok":true, "clips":added.values()}
+
+# ---------------------------------------------------------------------------
+# Naming. An ID is a reference held by other parts of the manifest, so a
+# rename or a copy has to carry those references with it.
+# ---------------------------------------------------------------------------
+static func unique_id(suggested: String, taken: Variant) -> String:
+	var base := PetSchema.sanitize_slug(suggested)
+	var id := base
+	var n := 2
+	while taken.has(id):
+		var suffix := "_%d" % n
+		id = base.left(64 - suffix.length()) + suffix
+		n += 1
+	return id
+
+static func ids_of(items: Array) -> Array:
+	return items.map(func(item: Dictionary) -> String: return str(item.id))
+
+## Pieces that hang from `id`, at any depth. None of them can be its parent.
+static func descendants(nodes: Array, id: String) -> Array:
+	var found := [id]
+	var grew := true
+	while grew:
+		grew = false
+		for node in nodes:
+			if node.get("parent_id", "") in found and not node.id in found:
+				found.append(node.id)
+				grew = true
+	found.erase(id)
+	return found
+
+static func depth(nodes: Array, index: int) -> int:
+	var parents := {}
+	for node in nodes:
+		parents[node.id] = node.get("parent_id", "")
+	var level := 0
+	var above := str(nodes[index].get("parent_id", ""))
+	while parents.has(above) and level < 12:
+		level += 1
+		above = str(parents[above])
+	return level
+
+static func rename_part(manifest: Dictionary, index: int, wanted: String) -> void:
+	var node: Dictionary = manifest.nodes[index]
+	var old := str(node.id)
+	node.id = wanted
+	for other in manifest.nodes:
+		if other.get("parent_id") == old:
+			other.parent_id = wanted
+	for clip in manifest.clips.values():
+		var tracks: Dictionary = clip.get("tracks", {})
+		if tracks.has(old):
+			clip.tracks = _renamed_key(tracks, old, wanted)
+		for impulse in clip.get("impulses", []):
+			if impulse.get("node_id") == old:
+				impulse.node_id = wanted
+	for zone in manifest.hitboxes:
+		if zone.get("node_id") == old:
+			zone.node_id = wanted
+
+## Copy a piece with its keyframes and impulses, next to the original.
+static func duplicate_part(manifest: Dictionary, index: int) -> int:
+	var node: Dictionary = manifest.nodes[index].duplicate(true)
+	var old := str(node.id)
+	node.id = unique_id(old.left(58) + "_copy", ids_of(manifest.nodes))
+	node.position = [node.position[0] + 12.0, node.position[1]]
+	for clip in manifest.clips.values():
+		var tracks: Dictionary = clip.get("tracks", {})
+		if tracks.has(old):
+			tracks[node.id] = tracks[old].duplicate(true)
+			for key in tracks[node.id].get("position", []):
+				key[1] = [key[1][0] + 12.0, key[1][1]]
+		for impulse in clip.get("impulses", []).duplicate():
+			if impulse.get("node_id") == old:
+				var twin: Dictionary = impulse.duplicate(true)
+				twin.node_id = node.id
+				clip.impulses.append(twin)
+	manifest.nodes.insert(index + 1, node)
+	return index + 1
+
+static func rename_clip(manifest: Dictionary, old: String, wanted: String) -> void:
+	manifest.clips = _renamed_key(manifest.clips, old, wanted)
+	for clip in manifest.clips.values():
+		if clip.get("next_clip") == old:
+			clip.next_clip = wanted
+		for choice in clip.get("next_candidates", []):
+			if choice.get("clip") == old:
+				choice.clip = wanted
+	for rule in manifest.triggers:
+		if rule.event.get("clip") == old:
+			rule.event.clip = wanted
+		_rename_in(rule.condition, "active_clip", old, wanted)
+		for field in ["enter_clip", "wake_clip"]:
+			if rule.play.get(field) == old:
+				rule.play[field] = wanted
+		rule.play.clips = rule.play.clips.map(func(name: String) -> String: return wanted if name == old else name)
+
+static func rename_zone(manifest: Dictionary, index: int, wanted: String) -> void:
+	var old := str(manifest.hitboxes[index].id)
+	manifest.hitboxes[index].id = wanted
+	for rule in manifest.triggers:
+		if rule.event.get("zone_id") == old:
+			rule.event.zone_id = wanted
+		_rename_in(rule.condition, "mouse_in_hitbox", old, wanted)
+
+static func _rename_in(condition: Dictionary, type: String, old: String, wanted: String) -> void:
+	if condition.get("type") == type:
+		for field in ["zone_id", "value"]:
+			if condition.get(field) is String and condition[field] == old:
+				condition[field] = wanted
+	if condition.get("condition") is Dictionary:
+		_rename_in(condition.condition, type, old, wanted)
+	for child in condition.get("conditions", []):
+		_rename_in(child, type, old, wanted)
+
+static func _renamed_key(source: Dictionary, old: String, wanted: String) -> Dictionary:
+	var result := {}
+	for key in source:
+		result[wanted if key == old else key] = source[key]
+	return result
+
+# ---------------------------------------------------------------------------
+# Rest pose. Keyframes hold absolute values, so they need the same offset as
+# the piece for a change of the rest pose to show while a clip plays.
+# ---------------------------------------------------------------------------
+
+## `change` is an offset for position and rotation, and a factor for scale.
+## Returns the number of clips touched.
+static func shift_keys(manifest: Dictionary, id: String, prop: String, change: Variant) -> int:
+	var touched := 0
+	for clip in manifest.clips.values():
+		var keys: Array = clip.get("tracks", {}).get(id, {}).get(prop, [])
+		for key in keys:
+			match prop:
+				"position": key[1] = [snappedf(key[1][0] + change.x, .001), snappedf(key[1][1] + change.y, .001)]
+				"scale": key[1] = [snappedf(key[1][0] * change.x, .001), snappedf(key[1][1] * change.y, .001)]
+				_: key[1] = snappedf(key[1] + change, .001)
+		if not keys.is_empty():
+			touched += 1
+	return touched
+
+## Names of the clips that set `prop` themselves.
+static func clips_with_track(manifest: Dictionary, id: String, prop: String) -> PackedStringArray:
+	var names := PackedStringArray()
+	for name in manifest.clips:
+		if not manifest.clips[name].get("tracks", {}).get(id, {}).get(prop, []).is_empty():
+			names.append(name)
+	return names
+
+## Move the joint and keep every drawing, child piece and zone where it is.
+static func move_pivot(manifest: Dictionary, index: int, pivot: Vector2) -> void:
+	var node: Dictionary = manifest.nodes[index]
+	var id := str(node.id)
+	var shift := pivot - Vector2(node.pivot[0], node.pivot[1])
+	node.pivot = [pivot.x, pivot.y]
+	var turn := float(node.get("rotation_deg", 0.0))
+	var size := Vector2(node.scale[0], node.scale[1])
+	var moved := (shift * size).rotated(deg_to_rad(turn))
+	node.position = [snappedf(node.position[0] + moved.x, .001), snappedf(node.position[1] + moved.y, .001)]
+	for clip in manifest.clips.values():
+		var tracks: Dictionary = clip.get("tracks", {})
+		for key in tracks.get(id, {}).get("position", []):
+			var at: Vector2 = shift * _value_at(tracks[id].get("scale", []), key[0], size)
+			at = at.rotated(deg_to_rad(_value_at(tracks[id].get("rotation_deg", []), key[0], turn)))
+			key[1] = [snappedf(key[1][0] + at.x, .001), snappedf(key[1][1] + at.y, .001)]
+	for child in manifest.nodes:
+		if child.get("parent_id") == id:
+			child.position = [child.position[0] - shift.x, child.position[1] - shift.y]
+			shift_keys(manifest, child.id, "position", -shift)
+	for zone in manifest.hitboxes:
+		if zone.get("node_id") == id:
+			zone.rect = [zone.rect[0] - shift.x, zone.rect[1] - shift.y, zone.rect[2], zone.rect[3]]
+			zone.circle = [zone.circle[0] - shift.x, zone.circle[1] - shift.y, zone.circle[2]]
+
+static func _value_at(keys: Array, time: float, fallback: Variant) -> Variant:
+	if keys.is_empty():
+		return fallback
+	var before: Array = keys[0]
+	for key in keys:
+		if key[0] > time:
+			var span := maxf(.0001, key[0] - before[0])
+			return lerp(_plain(before[1]), _plain(key[1]), clampf((time - before[0]) / span, 0.0, 1.0))
+		before = key
+	return _plain(before[1])
+
+static func _plain(value: Variant) -> Variant:
+	return Vector2(value[0], value[1]) if value is Array else float(value)
