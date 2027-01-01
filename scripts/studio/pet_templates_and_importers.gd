@@ -168,7 +168,10 @@ static func import_aseprite_sheet_into_pet(pet_id: String, png_abs_path: String,
 # 4. Generate External Sample .petpack Packages in res://examples_packs/
 # ---------------------------------------------------------------------------
 static func ensure_example_petpacks() -> String:
-	var abs_ex := ProjectSettings.globalize_path(EXAMPLES_DIR)
+	var abs_ex := PetPackIO.external_path(EXAMPLES_DIR)
+	if OS.has_feature("template"):
+		# The release ships the complete catalogue and can be installed read-only.
+		return abs_ex
 	DirAccess.make_dir_recursive_absolute(abs_ex)
 
 	# Packaged originals already have a numbered source in this catalogue.
@@ -204,8 +207,12 @@ static func _astro_pack(pid: String, title: String) -> Dictionary:
 	if not pack.ok:
 		push_error(pack.error)
 		return pack
-	# The cover is the wave rendered through CharacterRig3DRuntime.
-	pack.assets["preview.png"] = FileAccess.get_file_as_bytes("res://scripts/presets/astro_preview.png")
+	# Keep the original PNG in the export so creating a pet never needs
+	# an editor-generated texture or a GPU readback.
+	var cover := FileAccess.get_file_as_bytes("res://scripts/presets/astro_preview.png")
+	if cover.is_empty():
+		return {"ok": false, "error": "Could not read the Astro cover image."}
+	pack.assets["preview.png"] = cover
 	return pack
 
 static func _generate_external_astro_vrm_3d_pack(dest_pack_path: String) -> void:

@@ -19,7 +19,20 @@ A desktop pet for Linux that sits above your windows and reacts to your typing, 
 
 A fresh checkout has 22 pets in the example catalog. Twelve ship as files in [`examples_packs/`](examples_packs) and the app generates the other ten on first use. The gallery shows 15 of them.
 
-## Requirements
+## Linux x86_64 release
+
+For v0.1.0, use the Linux archive and its matching `.sha256` file from [Releases](https://github.com/Andres77872/just-another-overlay-window/releases) when available. Save both files in the same directory, then run
+
+```bash
+sha256sum --check just-another-overlay-window-v0.1.0-linux-x86_64.tar.gz.sha256
+tar -xzf just-another-overlay-window-v0.1.0-linux-x86_64.tar.gz
+cd just-another-overlay-window-v0.1.0-linux-x86_64
+./run_overlay.sh --studio
+```
+
+The archive includes the Godot runtime, native helpers and all 22 examples. Keep the extracted files together. You need glibc 2.38 or newer, X11 or XWayland, OpenGL 3.3 and the X11, Xext and Xi runtime libraries. Start without `--studio` for the pet alone. On minimal Ubuntu systems, install `libxkbcommon0` and `libdbus-1-3` for keyboard layout and desktop integration. See the [Linux guide](packaging/linux/README.md) for upgrade instructions.
+
+## Running from source
 
 - Linux with X11, or Wayland with XWayland. Developed on Ubuntu 26.04 with GNOME 50.
 - [Godot 4.8](https://godotengine.org/download/linux/)
@@ -32,7 +45,7 @@ On Ubuntu or Debian:
 sudo apt install build-essential libx11-dev libxext-dev libxi-dev
 ```
 
-## Quick start
+### Quick start
 
 ```bash
 git clone https://github.com/Andres77872/just-another-overlay-window.git
@@ -68,7 +81,7 @@ The bar under the pet shows today's keys and clicks, and your keys per minute (K
 
 ### Counting keys in native Wayland apps
 
-By default the counter sees X11 and XWayland windows only. To count keys in native Wayland windows as well, install the optional system service. Run `./run_overlay.sh` once first so the helper is built.
+By default the counter sees X11 and XWayland windows only. The optional system service also counts input in native Wayland windows. Its socket is accessible to other local accounts. Enable it only if those accounts should receive the same activity stream. The Linux archive does not install the service. To install it from a source checkout, run `./run_overlay.sh` once to build the helper, then run
 
 ```bash
 sudo ./native/install_service.sh
@@ -166,7 +179,30 @@ The app must be running with MCP enabled while the agent works.
 - Daily and all-time totals are saved on your computer. The text you type is never stored.
 - YubiKeys and similar security keys are excluded from the input service.
 
-Pets, settings and counters are stored in `~/.local/share/godot/app_userdata/JustAnotherOverlayWindow/`.
+Pets, settings and counters are stored in `~/.local/share/godot/app_userdata/JustAnotherOverlayWindow/` by default. Older profiles under `OverlayMascotasLinux` are copied on first launch. Existing pet identifiers are preserved.
+
+## Building the Linux archive
+
+Use a Git checkout on Linux x86_64 with Python 3.12 or newer, the source dependencies above, the matching Godot 4.8 stable export templates, Xvfb and xauth. Set `GODOT_BIN` if necessary.
+
+```bash
+python3 packaging/linux/build.py
+python3 tests/verify_linux_release.py build/just-another-overlay-window-v0.1.0-linux-x86_64.tar.gz
+```
+
+The build stages tracked runtime files, compiles both C helpers and generates the example catalog in a temporary directory. The test extracts the archive into a read-only application folder and runs the bundled executable and Python bridge against a private X11 display and library.
+
+### Publishing a release
+
+Every push to `master` starts the [Linux workflow](.github/workflows/linux.yml). Once the build and tests pass, it tags the tested commit and publishes the archive and its SHA-256 file directly to [GitHub Releases](https://github.com/Andres77872/just-another-overlay-window/releases). Pull requests only build and test.
+
+The first release is `v0.1.0`. Subsequent pushes increment the patch number automatically. CI writes the version into the temporary Godot project and the archive name. Rerunning the same commit reuses its tag and leaves an existing release intact.
+
+For a new minor version, run **Actions → release → Run workflow** on `master` with `release_as` set to a higher minor such as `v0.2.0`. Use an untagged commit for a new version.
+
+## License
+
+The code is licensed under [Apache-2.0](LICENSE). Artwork and character models have [separate terms](ASSETS.md), including personal noncommercial use of Siro and Siro II.
 
 ## Development
 

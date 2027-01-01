@@ -50,6 +50,13 @@ static var BUILTIN_IDS: Array:
 		return GENERATED_BUILTIN_IDS + _builtin_pack_ids.keys()
 const BUILTIN_READ_ONLY := "Built-in pet (read-only). Clone it to edit a custom version."
 
+## The exported PCK has no project directory. The example packs and Python
+## bridge are regular files alongside the executable, also used by other apps.
+static func external_path(path: String) -> String:
+	if OS.has_feature("template") and path.begins_with("res://"):
+		return OS.get_executable_path().get_base_dir().path_join(path.trim_prefix("res://"))
+	return ProjectSettings.globalize_path(path)
+
 ## The installation ID, never a field supplied by a .petpack, determines access.
 static func is_builtin_pet(pet_id: String) -> bool:
 	var id := PetSchema.sanitize_slug(pet_id)
@@ -57,9 +64,9 @@ static func is_builtin_pet(pet_id: String) -> bool:
 	return GENERATED_BUILTINS.has(id) or _builtin_pack_ids.has(id) or id == "cyber_fox_vrm"
 
 static func builtin_source_id(path: String) -> String:
-	var absolute := ProjectSettings.globalize_path(path).simplify_path()
+	var absolute := external_path(path).simplify_path()
 	for id in BUILTIN_PACKS:
-		if absolute == ProjectSettings.globalize_path(BUILTIN_PACKS[id]).simplify_path():
+		if absolute == external_path(BUILTIN_PACKS[id]).simplify_path():
 			return id
 	return ""
 
@@ -158,7 +165,7 @@ static func ensure_builtin_packs() -> void:
 		installed[source] = {"id": id, "digest": parts[1]}
 
 	for source in BUILTIN_PACKS:
-		var path: String = BUILTIN_PACKS[source]
+		var path := external_path(BUILTIN_PACKS[source])
 		if not FileAccess.file_exists(path):
 			# Mimi is only available where the personal package was generated.
 			continue

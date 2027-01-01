@@ -5,6 +5,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import stat
 import struct
 import subprocess
@@ -121,10 +122,18 @@ class Studio:
             assert self.control("switch_workspace", workspace_mode=index)["studio"]["workspace_mode"] == index
         self.control("switch_workspace", workspace_mode=0)
         resources = self.rpc("resources/list")["resources"]
+        # Follow the link a client receives from tools/list when mapping grid rows.
+        sheet = self.catalog["art_import_multi_grid"]["properties"]["sheets"]["items"]
+        help_text = sheet["properties"]["row_mappings"]["description"]
+        schema_uri = re.search(r"\w+://schema\b", help_text).group()
+        assert schema_uri in {r["uri"] for r in resources}, help_text
         templates = self.rpc("resources/templates/list")["resourceTemplates"]
         for uri in [r["uri"] for r in resources] + [t["uriTemplate"].format(pet_id=copy["pet_id"]) for t in templates]:
             result = self.rpc("resources/read", uri=uri)["contents"][0]
             assert result["uri"] == uri and json.loads(result["text"])["ok"]
+            if uri == schema_uri:
+                kinds = json.loads(result["text"])["grid_trigger_kinds"]
+                assert {"on_key_press", "hitbox_click", "(skip_row)"} <= set(kinds)
         prompts = self.rpc("prompts/list")["prompts"]
         for prompt in prompts:
             args = {"pet_id": copy["pet_id"], "concept": "Blue glow", "sequence_goal": "Greeting"}
@@ -145,6 +154,9 @@ class Studio:
             if template == "astro_vrm_3d":
                 self.wave = self.pets / result["pet_id"] / "anims/vrma_wave.vrma"
                 assert self.wave.is_file()
+                cover = self.pets / result["pet_id"] / "preview.png"
+                original = Path(__file__).resolve().parents[1] / "scripts/presets/astro_preview.png"
+                assert cover.read_bytes() == original.read_bytes(), "Astro must retain its original PNG cover"
         print(f"OK · {len(available)} templates, 7 spaces, {len(resources)} resources, "
               f"{len(templates)} template URI, {len(prompts)} prompts and library", flush=True)
 
@@ -312,6 +324,18 @@ class Studio:
         assert result["clip_count"] == 10
         assert self.call("art_unpack_strips_to_native")["unpacked_frames"] > 0
         self.round_trip()
+        # Earlier Multi-Grid editors stored these trigger and zone identifiers
+        # (AssetGridImporter.LEGACY_TRIGGER_KINDS). Use Studio's own sample sheet.
+        legacy = [{"clip_name": "idle", "trigger_kind": "postura_base_idle"},
+                  {"clip_name": "tap_left", "trigger_kind": "al_pulsar_tecla"},
+                  {"clip_name": "blink", "trigger_kind": "click_zona_hitbox", "trigger_zone": "cabeza"},
+                  {"clip_name": "tap_right", "trigger_kind": "click_zona_hitbox", "trigger_zone": "cuerpo"},
+                  {"trigger_kind": "(ignorar_fila)"}]
+        self.call("art_import_multi_grid", sheets=[dict(sheets[0], row_mappings=legacy)], pet_name="Legacy grid")
+        rows = self.manifest()["grid_spec"]["sheets"][0]["rows_def"]
+        assert [row["trigger_kind"] for row in rows] == [
+            "base_idle_posture", "on_key_press", "hitbox_click", "hitbox_click"]
+        assert [row["trigger_zone"] for row in rows[2:]] == ["head", "body"]
         self.call("pet_create", name="Pixels", template_id="pixel_spritesheet")
         self.call("rig_upsert_variant", node_id="sprite_main", variant_name="leap", external_image_path=grid,
                   hframes=6, vframes=5, frames=[0, 6, 0], durations_ms=[110, 200, 90], set_as_default=True)
@@ -460,10 +484,10 @@ class Studio:
         print("OK · articulated GLB, part lookup, independent hinge edit and package", flush=True)
 
 
-def exercise_mcp(work, models):
+def exercise_mcp(work, models, *, bundle=None):
     if not __debug__:
         raise RuntimeError("The tests require Python assertions.")
-    app = work / "app"
+    app = bundle or work / "app"
     sock = Path(os.environ["PET_STUDIO_MCP_SOCKET"])
     assert sock.parent == work / "run" and not sock.exists()
     prefs = work / "data/godot/app_userdata/JustAnotherOverlayWindow/active_pet.json"
@@ -474,13 +498,37 @@ def exercise_mcp(work, models):
                           stdin=subprocess.PIPE, stdout=subprocess.PIPE) as bridge, log.open("w") as out:
         studio = Studio(bridge)
         studio.connect()
-        game = subprocess.Popen(["./run_overlay.sh", "--audio-driver", "Dummy", "--studio"], cwd=app,
+        game = subprocess.Popen([app / "run_overlay.sh", "--audio-driver", "Dummy", "--studio"], cwd=work,
                                 stdout=out, stderr=subprocess.STDOUT)
         try:
             deadline = time.monotonic() + 40
             while not sock.is_socket() and game.poll() is None and time.monotonic() < deadline:
                 time.sleep(0.05)
             assert sock.is_socket() and stat.S_IMODE(sock.stat().st_mode) == 0o600
+            if bundle:
+                state = studio.call("studio_get_state")
+                assert state["studio"]["is_open"]
+                assert Path(state["mcp"]["bridge_script_path"]) == app / "mcp/pet_studio_mcp.py"
+                # The MCP socket can open before the XI2 helper finishes its
+                # handshake. Use the same readiness window as the reaction suite.
+                deadline = time.monotonic() + 6
+                backends = [state["overlay"]["metrics"]["backend"]]
+                while backends[-1] != "xwayland_xi2" and time.monotonic() < deadline:
+                    time.sleep(0.1)
+                    backend = studio.call("studio_get_state")["overlay"]["metrics"]["backend"]
+                    if backend != backends[-1]:
+                        backends.append(backend)
+                print("Input counter ·", " → ".join(backends), flush=True)
+                assert backends[-1] == "xwayland_xi2"
+                library = studio.call("pet_list_library")
+                catalog = {Path(p["path"]) for p in library["available_petpacks"]}
+                assert len(catalog) == 22 and catalog == set((app / "examples_packs").glob("*.petpack")), catalog
+                factory = {p["id"]: p["name"] for p in library["installed_pets"] if p["protected_builtin"]}
+                assert len(factory) == 12 and factory["nucleo_astral"] == "Astral Core KPM"
+                assert factory["bonsai_faro"] == "Bonsai of Light"
+                for path in sorted(catalog):
+                    studio.call("pet_package", action="inspect", path=str(path))
+                print("OK · Linux export, native counter, 12 built-ins and 22 readable packages", flush=True)
             studio.discovery()
             studio.author_2d()
             studio.sprite_import(work)

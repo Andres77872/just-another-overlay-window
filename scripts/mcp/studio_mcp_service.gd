@@ -64,7 +64,7 @@ func get_preferred_socket_path() -> String:
 	return "/tmp/%s" % SOCKET_FILENAME
 
 func get_bridge_script_abs_path() -> String:
-	return ProjectSettings.globalize_path("res://mcp/pet_studio_mcp.py")
+	return PetPackIO.external_path("res://mcp/pet_studio_mcp.py")
 
 func to_prefs_dict() -> Dictionary:
 	return {

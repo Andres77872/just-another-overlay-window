@@ -68,7 +68,7 @@ GRID_SHEET = {
         **{field: {"type": "integer", "minimum": 0} for field in ("margin_x", "margin_y", "spacing_x", "spacing_y")},
         "row_mappings": {
             "type": "array",
-            "description": "One entry per row in order. See grid_trigger_kinds in petpetstudio://schema.",
+            "description": "Provide one mapping per row, in order. See grid_trigger_kinds in petstudio://schema.",
             "items": {"type": "object", "properties": {
                 "clip_name": {"type": "string"}, "tags": {"type": "array", "items": {"type": "string"}},
                 "start_col": {"type": "integer", "minimum": 0}, "end_col": {"type": "integer", "minimum": 0},
@@ -588,8 +588,8 @@ TOOLS: list[dict[str, Any]] = [
         "name": "art_import_multi_grid",
         "method": "art.import_multi_grid",
         "description": (
-            "Mathematically validates and imports 1 or multiple PNG/WebP grid sheets (Multi-Grid with dynamically shared cell size), "
-            "detecting empty cells by alpha, assigning free names, tags, next_clip links, and triggers per row."
+            "Validate and import PNG or WebP sheets that share a cell size. Multi-Grid detects transparent cells "
+            "and lets you assign a clip name, tags, a next_clip link and a trigger to each row."
         ),
         "annotations": {"readOnlyHint": False, "openWorldHint": False},
         "inputSchema": {

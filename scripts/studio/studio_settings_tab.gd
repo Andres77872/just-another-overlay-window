@@ -475,7 +475,7 @@ func _build_installation_guides_card(parent: VBoxContainer) -> void:
 	doc_hint.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	doc_hint.add_theme_font_size_override("font_size", 11)
 	doc_hint.add_theme_color_override("font_color", StudioTheme.ACCENT_EMERALD)
-	doc_hint.text = "Setup and example prompts: docs/281226_overlay_mascotas_linux_godot/mcp_setup_and_usage.md"
+	doc_hint.text = "See the MCP section of README.md for setup instructions. Only connect clients you trust."
 	card.add_child(doc_hint)
 
 func _on_toggle_mcp_pressed() -> void:
@@ -501,7 +501,7 @@ func _on_mcp_activity_logged(_entry: Dictionary) -> void:
 func refresh_all() -> void:
 	_updating_ui = true
 
-	var bridge_p: String = ProjectSettings.globalize_path("res://mcp/pet_studio_mcp.py")
+	var bridge_p := PetPackIO.external_path("res://mcp/pet_studio_mcp.py")
 	var sock_p: String = "/run/user/1000/jaow_pet_studio_mcp.sock"
 
 	if mcp_service != null:

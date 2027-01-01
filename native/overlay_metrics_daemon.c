@@ -275,7 +275,11 @@ static void setup_x11_fallback_if_needed(void) {
 static void scan_evdev_directory(void) {
     int prev_count = active_evdev_count();
     DIR *dir = opendir("/dev/input");
-    if (!dir) return;
+    if (!dir) {
+        /* Virtual desktops can have XInput2 without an evdev directory. */
+        setup_x11_fallback_if_needed();
+        return;
+    }
 
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {

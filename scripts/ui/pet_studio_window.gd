@@ -1301,7 +1301,7 @@ func _on_file_menu_action(id: int) -> void:
 		2:
 			_clone_current_pet()
 		10:
-			fd_import_pack.current_dir = ProjectSettings.globalize_path(PetTemplatesAndImporters.EXAMPLES_DIR)
+			fd_import_pack.current_dir = PetPackIO.external_path(PetTemplatesAndImporters.EXAMPLES_DIR)
 			fd_import_pack.popup_centered_ratio(0.68)
 		11:
 			_choose_export_path(editing_pet_id)
@@ -2834,7 +2834,7 @@ func _inspect_package_path(abs_path: String) -> void:
 func _catalog_original(path: String) -> String:
 	for id in PetPackIO.GENERATED_BUILTINS:
 		var preset: Dictionary = PetPackIO.GENERATED_BUILTINS[id]
-		if path == ProjectSettings.globalize_path(PetTemplatesAndImporters.EXAMPLES_DIR.path_join(preset.file)):
+		if path == PetPackIO.external_path(PetTemplatesAndImporters.EXAMPLES_DIR.path_join(preset.file)):
 			return id
 	return PetPackIO.builtin_for_pack(path)
 

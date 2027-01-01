@@ -363,6 +363,13 @@ def check_factory_upgrade(work):
             raise RuntimeError(f"Built-in pet check failed {phase}")
 
     launch("--prior-library")
+    # A checkout upgraded in place can have the class index but no imported
+    # Astro texture. Reproduce that startup state only in the disposable copy.
+    cache = app / ".godot"
+    if not (cache / "global_script_class_cache.cfg").is_file():
+        raise RuntimeError("The first launch did not populate the class index.")
+    for texture in (cache / "imported").glob("astro_preview.png-*.ctex"):
+        texture.unlink()
     for source in incoming.glob("*.petpack"):
         source.rename(catalog / source.name)
     with ThreadPoolExecutor(max_workers=2) as workers:

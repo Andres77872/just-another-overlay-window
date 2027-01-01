@@ -332,7 +332,7 @@ func _check_composition() -> void:
 	panel._side.select(1)
 	panel._command("hands")
 	var index := rig.resolve_bone_name("LeftIndexProximal")
-	check(sheet._collect_node_keyframe_times(index).has(0.62), "Victoria adds joints to the left hand")
+	check(sheet._collect_node_keyframe_times(index).has(0.62), "The Peace hand pose inserts keyframes for the left fingers")
 	panel._region.select(panel.GROUPS.keys().find("Face"))
 	for i in panel._source.item_count:
 		if panel._source.get_item_metadata(i) == "blink":

@@ -119,6 +119,10 @@ def bind(collection, vrm):
         meta.vrm_name = "Siro II · Atlas of the West"
         meta.version = "2.0"
         meta.authors.add().value = "Just Another Overlay Window"
+        meta.avatar_permission = "everyone"
+        meta.commercial_usage = "personalNonProfit"
+        meta.allow_redistribution = False  # The separate grant covers the application bundle only.
+        meta.other_license_url = "https://github.com/Andres77872/just-another-overlay-window/blob/master/ASSETS.md"
         meta.modification = "allowModification"
         for key in humanoid:
             field = re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()

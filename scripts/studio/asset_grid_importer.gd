@@ -819,7 +819,7 @@ static func export_grid_template_guide_png(cols: int, rows: int, cell_w: int, ce
 # 5. Sample Grid Assets Generator
 # ---------------------------------------------------------------------------
 static func ensure_sample_grid_png() -> String:
-	var ex_dir := ProjectSettings.globalize_path("res://examples_packs")
+	var ex_dir := PetPackIO.external_path("res://examples_packs")
 	DirAccess.make_dir_recursive_absolute(ex_dir)
 	var sample_path := ex_dir.path_join("cyber_slime_grid_6x5.png")
 	if FileAccess.file_exists(sample_path):

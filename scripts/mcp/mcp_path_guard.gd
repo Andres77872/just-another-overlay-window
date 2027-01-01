@@ -34,9 +34,10 @@ static func get_exports_dir_abs() -> String:
 static func get_allowed_write_roots() -> Array[String]:
 	var roots: Array[String] = [
 		get_exports_dir_abs(),
-		ProjectSettings.globalize_path("res://examples_packs"),
 		"/tmp"
 	]
+	if OS.has_feature("editor"):
+		roots.append(PetPackIO.external_path("res://examples_packs"))
 	return roots
 
 static func resolve_safe_export_path(raw_dest: String, required_ext: String, default_basename: String) -> Dictionary:
@@ -108,7 +109,7 @@ static func validate_safe_import_path(raw_src: String, allowed_exts: Array[Strin
 
 	var abs_path: String = trimmed
 	if trimmed.begins_with("res://") or trimmed.begins_with("user://"):
-		abs_path = ProjectSettings.globalize_path(trimmed)
+		abs_path = PetPackIO.external_path(trimmed)
 	abs_path = abs_path.simplify_path()
 
 	for prefix in FORBIDDEN_ROOT_PREFIXES:

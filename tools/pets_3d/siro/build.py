@@ -126,6 +126,10 @@ def armature(art, xyz):
     vrm.meta.vrm_name = "Siro · Sky Courier"
     vrm.meta.version = "1.0"
     vrm.meta.authors.add().value = "Just Another Overlay Window"
+    vrm.meta.avatar_permission = "everyone"
+    vrm.meta.commercial_usage = "personalNonProfit"
+    vrm.meta.allow_redistribution = False  # The separate grant covers the application bundle only.
+    vrm.meta.other_license_url = "https://github.com/Andres77872/just-another-overlay-window/blob/master/ASSETS.md"
     vrm.meta.modification = "allowModification"
     for key in human:
         prop = re.sub(r"(?<!^)(?=[A-Z])", "_", key).lower()

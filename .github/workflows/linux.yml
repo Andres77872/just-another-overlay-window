@@ -1,0 +1,120 @@
+name: release
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      release_as:
+        description: "Optional new minor version, e.g. v0.2.0. Leave empty for the next patch."
+        required: false
+        type: string
+
+# Resolve the next version only after the previous master run has published.
+concurrency:
+  group: linux-release-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Determine release version
+        id: version
+        if: github.event_name != 'pull_request'
+        env:
+          RELEASE_AS: ${{ inputs.release_as }}
+        run: |
+          if [[ "$GITHUB_REF" != refs/heads/master ]]; then
+            echo "Releases must run from master." >&2
+            exit 1
+          fi
+          tag=$(python3 packaging/linux/release_tag.py)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Building $tag for $GITHUB_SHA"
+      - name: Install build and display dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential curl unzip git python3 \
+            libx11-dev libxext-dev libxi-dev libxtst6 libgl1 libgl1-mesa-dri \
+            libxcursor1 libxinerama1 libxrandr2 libxrender1 libfontconfig1 libxkbcommon0 libdbus-1-3 \
+            fonts-dejavu-core xvfb xauth xterm xfonts-base
+      - name: Install verified Godot 4.8 and Linux templates
+        run: bash packaging/linux/install-godot.sh
+      - name: Test the clean checkout with real X11 input
+        run: |
+          python3 packaging/linux/test_release_tag.py
+          python3 tests/run_pet_collection_2d.py
+          python3 tests/run_pet_collection_2d.py --factory-upgrade
+          python3 tests/run_pet_collection_2d.py --studio-editing
+          python3 tests/run_pet_collection_2d.py --creation
+          python3 tests/run_pet_collection_2d.py --counter
+      - name: Export Godot, build the native helpers and package Linux
+        env:
+          RELEASE_TAG: ${{ steps.version.outputs.tag }}
+        run: python3 packaging/linux/build.py
+      - name: Verify the archive and exercise Pet Studio over MCP
+        run: python3 tests/verify_linux_release.py build/*.tar.gz
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: linux-x86_64
+          path: |
+            build/*.tar.gz
+            build/*.tar.gz.sha256
+          if-no-files-found: error
+          compression-level: 0
+
+  release:
+    needs: linux
+    if: github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: linux-x86_64
+          path: build
+      - name: Tag the tested commit and publish the Linux archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.linux.outputs.tag }}
+        working-directory: build
+        run: |
+          set -euo pipefail
+          archive="just-another-overlay-window-${TAG}-linux-x86_64.tar.gz"
+          sha256sum --check "$archive.sha256"
+          if git show-ref --verify --quiet "refs/tags/$TAG"; then
+            if [[ "$(git rev-parse "refs/tags/$TAG^{commit}")" != "$GITHUB_SHA" ]]; then
+              echo "Refusing to move $TAG to a different commit." >&2
+              exit 1
+            fi
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json url --jq .url; then
+              echo "Release $TAG already exists."
+              exit 0
+            fi
+          else
+            git config user.name 'github-actions[bot]'
+            git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+            git tag -a "$TAG" "$GITHUB_SHA" -m "Release $TAG"
+            git push origin "refs/tags/$TAG"
+          fi
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes \
+            --title "$TAG" \
+            --notes 'Extract the Linux x86_64 tarball and run `./run_overlay.sh` or `./run_overlay.sh --studio`. Requires glibc 2.38 or newer, X11 or XWayland and OpenGL 3.3. The archive includes the native helpers, 22 example pets and an optional local MCP bridge. See README.md and ASSETS.md inside the archive.' \
+            "$archive" "$archive.sha256"
