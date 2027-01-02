@@ -42,7 +42,7 @@ static func get_allowed_write_roots() -> Array[String]:
 
 static func resolve_safe_export_path(raw_dest: String, required_ext: String, default_basename: String) -> Dictionary:
 	var ext_clean: String = required_ext.to_lower().trim_prefix(".")
-	if not (ext_clean in ["petpack", "png", "webp", "json", "glb", "vrma"]):
+	if not (ext_clean in ["petpack", "png", "webp", "json", "glb", "vrma", "wav", "ogg", "mp3"]):
 		return {"ok": false, "error": "Export extension not allowed: " + ext_clean}
 
 	var exports_root: String = get_exports_dir_abs()
@@ -164,5 +164,16 @@ static func validate_safe_import_path(raw_src: String, allowed_exts: Array[Strin
 	elif ext in ["glb", "vrm", "vrma"]:
 		if hdr.size() < 4 or hdr.decode_u32(0) != 0x46546C67:
 			return {"ok": false, "error": "Invalid glTF/GLB/VRM magic header in: " + fname}
+	elif ext == "wav":
+		if hdr.size() < 12 or hdr.slice(0, 4).get_string_from_ascii() != "RIFF" or hdr.slice(8, 12).get_string_from_ascii() != "WAVE":
+			return {"ok": false, "error": "Invalid WAV magic header in: " + fname}
+	elif ext == "ogg":
+		if hdr.size() < 4 or hdr.slice(0, 4).get_string_from_ascii() != "OggS":
+			return {"ok": false, "error": "Invalid OGG magic header in: " + fname}
+	elif ext == "mp3":
+		var is_id3: bool = hdr.size() >= 3 and hdr.slice(0, 3).get_string_from_ascii() == "ID3"
+		var is_sync: bool = hdr.size() >= 2 and hdr[0] == 0xFF and (hdr[1] & 0xE0) == 0xE0
+		if not is_id3 and not is_sync:
+			return {"ok": false, "error": "Invalid MP3 magic header in: " + fname}
 
 	return {"ok": true, "path": abs_path}

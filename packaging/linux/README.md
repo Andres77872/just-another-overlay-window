@@ -8,7 +8,7 @@ Extract the entire archive. Keep the executable, its .pck file and the subdirect
 
 Use `./run_overlay.sh --studio` to open the editor too. No Godot installation, compiler or administrator privileges are needed. The Linux x86_64 archive requires glibc 2.38 or newer, an X11 or XWayland session, OpenGL 3.3 drivers and the X11, Xext and Xi runtime libraries. On Ubuntu, the library packages are `libx11-6 libxext6 libxi6 libgl1`.
 
-Drag the pet to move it. Right-click for the menu. In Pet Studio, open **Packages** to browse the 22 examples. Choose **Clone and Edit** to customize a built-in pet. **Save to Overlay** applies your work. Press **F1** for shortcuts.
+Drag the pet to move it. Right-click for the menu. In Pet Studio, open **Packages** to browse the 26 examples. Choose **Clone and Edit** to customize a built-in pet. **Save to Overlay** applies your work. Press **F1** for shortcuts.
 
 ## Privacy and input
 

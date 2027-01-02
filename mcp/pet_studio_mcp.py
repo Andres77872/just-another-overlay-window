@@ -152,6 +152,9 @@ TOOLS: list[dict[str, Any]] = [
                 "preset": {"type": "string", "enum": ["breathe", "tap", "jump"], "description": "apply_preset on the selected 2D or 3D object."},
                 "user_scale_mul": {"type": "number", "minimum": 0.5, "maximum": 2.0},
                 "show_hud_pill": {"type": "boolean"},
+                "audio_enabled": {"type": "boolean", "description": "Enable or mute desktop overlay pet sound."},
+                "audio_volume": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Master pet audio volume (0..1)."},
+                "studio_audio_enabled": {"type": "boolean", "description": "Enable or mute Pet Studio preview sound."},
                 "manual_release_on_type": {"type": "boolean"},
                 "ghost_mode": {"type": "boolean"},
                 "pure_ghost_mode": {"type": "boolean"},
@@ -670,6 +673,11 @@ TOOLS: list[dict[str, Any]] = [
                 "next_clip": {"type": "string"},
                 "next_candidates": {"type": "array", "items": {"type": "object"}},
                 "impulses": {"type": "array", "items": {"type": "object"}},
+                "audio": {
+                    "type": "array",
+                    "items": {"type": "object"},
+                    "description": "Timed audio cues played with this clip: [{id, file or asset_id, t, trim_start, trim_end, volume_db, pitch, pitch_jitter, fade_in, fade_out, stop_on_exit, chance, cooldown_sec}].",
+                },
                 "tracks": {"type": "object"},
                 "source": {"type": "string"},
                 "tracks_3d": {"type": "object", "description": "Full tracks for bones and expressions. For partial changes use anim_edit_keyframes."},
@@ -827,6 +835,81 @@ TOOLS: list[dict[str, Any]] = [
                 "onion_skin": {"type": "boolean"},
                 "step_frames": {"type": "integer", "description": "In 3D scrub, move forward or backward from the current position to the grid's FPS."},
                 "speed": {"type": "number", "enum": [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2], "description": "Preview speed without altering keyframes."},
+            },
+        },
+    },
+    {
+        "name": "audio_manage",
+        "method": "audio.manage",
+        "description": (
+            "Send, inspect, edit, export, test, and assign audio (.wav, .ogg, .mp3) to 2D and 3D pet animations. "
+            "Import from a local file (src_path) or send audio bytes inline (audio_base64), inspect/export audio assets, "
+            "apply offline PCM edits (crop, auto_trim, normalize, fade, reverse, gain, optimize_mono_22k) as undo-safe WAV copies, "
+            "assign/edit timed animation cues (trim_start/trim_end, volume_db, pitch, pitch_jitter, fade_in/out, stop_on_exit, chance, cooldown_sec), "
+            "audition sounds, and control desktop/Studio audio mute and volume."
+        ),
+        "annotations": {"readOnlyHint": False, "openWorldHint": False},
+        "inputSchema": {
+            "type": "object",
+            "required": ["action"],
+            "properties": {
+                "pet_id": {"type": "string"},
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "list",
+                        "import",
+                        "export",
+                        "update_asset",
+                        "delete_asset",
+                        "edit_asset",
+                        "upsert_cue",
+                        "delete_cue",
+                        "test_play",
+                        "set_settings",
+                    ],
+                },
+                "src_path": {"type": "string", "description": "Local path to a .wav, .ogg, or .mp3 file for action='import'."},
+                "audio_base64": {"type": "string", "description": "Base64-encoded .wav, .ogg, or .mp3 bytes sent inline for action='import'."},
+                "filename": {"type": "string", "description": "Suggested filename (e.g. 'click.wav') when uploading audio_base64."},
+                "format": {"type": "string", "enum": ["wav", "ogg", "mp3"], "description": "Format hint when uploading audio_base64."},
+                "dest_path": {"type": "string", "description": "Destination filename or path under user://exports/ for action='export'."},
+                "include_base64": {"type": "boolean", "description": "When true on action='export', returns audio_base64 inline and an MCP audio block (<= 4 MiB)."},
+                "asset_id": {"type": "string", "description": "Audio asset ID in manifest.audio_assets."},
+                "file": {"type": "string", "description": "Relative audio path in the pet (e.g. 'audio/click.wav')."},
+                "name": {"type": "string", "description": "Human-readable display name for the audio asset."},
+                "default_volume_db": {"type": "number", "minimum": -40.0, "maximum": 6.0},
+                "operation": {
+                    "type": "string",
+                    "enum": ["crop", "auto_trim", "normalize", "fade", "reverse", "gain", "optimize_mono_22k"],
+                    "description": "Offline PCM edit operation for action='edit_asset' (creates an undo-safe WAV copy).",
+                },
+                "start_sec": {"type": "number", "minimum": 0.0, "description": "Start time in seconds for operation='crop'."},
+                "end_sec": {"type": "number", "minimum": 0.0, "description": "End time in seconds for operation='crop' (0 = end)."},
+                "threshold_db": {"type": "number", "minimum": -72.0, "maximum": -6.0, "description": "Silence threshold for operation='auto_trim'."},
+                "target_db": {"type": "number", "minimum": -24.0, "maximum": 0.0, "description": "Peak target dB for operation='normalize'."},
+                "gain_db": {"type": "number", "minimum": -36.0, "maximum": 24.0, "description": "Gain offset in dB for operation='gain'."},
+                "fade_in_sec": {"type": "number", "minimum": 0.0, "maximum": 10.0, "description": "Fade-in duration for operation='fade'."},
+                "fade_out_sec": {"type": "number", "minimum": 0.0, "maximum": 10.0, "description": "Fade-out duration for operation='fade'."},
+                "max_rate_hz": {"type": "integer", "minimum": 8000, "maximum": 48000, "description": "Target sample rate for operation='optimize_mono_22k'."},
+                "clip_name": {"type": "string", "description": "Animation clip name for upsert_cue, delete_cue, test_play, or immediate attach on import."},
+                "cue_id": {"type": "string", "description": "Cue ID within the clip's audio array."},
+                "clear_all": {"type": "boolean", "description": "When true on action='delete_cue', removes all audio cues from clip_name."},
+                "t": {"type": "number", "minimum": 0.0, "maximum": 120.0, "description": "Cue start time inside the animation clip (seconds)."},
+                "trim_start": {"type": "number", "minimum": 0.0, "maximum": 60.0},
+                "trim_end": {"type": "number", "minimum": 0.0, "maximum": 60.0},
+                "volume_db": {"type": "number", "minimum": -48.0, "maximum": 12.0},
+                "pitch": {"type": "number", "minimum": 0.25, "maximum": 4.0},
+                "pitch_jitter": {"type": "number", "minimum": 0.0, "maximum": 0.5},
+                "fade_in": {"type": "number", "minimum": 0.0, "maximum": 10.0},
+                "fade_out": {"type": "number", "minimum": 0.0, "maximum": 10.0},
+                "stop_on_exit": {"type": "boolean"},
+                "chance": {"type": "number", "minimum": 0.0, "maximum": 1.0},
+                "cooldown_sec": {"type": "number", "minimum": 0.0, "maximum": 60.0},
+                "chime": {"type": "boolean", "description": "Play built-in test chime on action='test_play'."},
+                "audio_enabled": {"type": "boolean", "description": "Desktop overlay sound toggle for action='set_settings'."},
+                "audio_volume": {"type": "number", "minimum": 0.0, "maximum": 1.0, "description": "Master volume for action='set_settings'."},
+                "studio_audio_enabled": {"type": "boolean", "description": "Pet Studio preview sound toggle for action='set_settings'."},
             },
         },
     },
@@ -1127,11 +1210,16 @@ def handle_rpc_request(msg: dict[str, Any]) -> dict[str, Any] | None:
 
         content_blocks: list[dict[str, Any]] = []
         img_b64 = res.get("image_base64")
+        aud_b64 = res.get("audio_base64")
         mime = str(res.get("mime_type", "image/png"))
         if isinstance(img_b64, str) and img_b64:
             meta_copy = {k: v for k, v in res.items() if k != "image_base64"}
             content_blocks.append({"type": "text", "text": json.dumps(meta_copy, ensure_ascii=False, indent=2)})
             content_blocks.append({"type": "image", "data": img_b64, "mimeType": mime})
+        elif isinstance(aud_b64, str) and aud_b64:
+            aud_mime = str(res.get("audio_mime_type", "audio/wav"))
+            content_blocks.append({"type": "text", "text": json.dumps(res, ensure_ascii=False, indent=2)})
+            content_blocks.append({"type": "audio", "data": aud_b64, "mimeType": aud_mime})
         else:
             content_blocks.append({"type": "text", "text": json.dumps(res, ensure_ascii=False, indent=2)})
 

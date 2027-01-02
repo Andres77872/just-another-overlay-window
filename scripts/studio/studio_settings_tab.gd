@@ -40,6 +40,10 @@ var antigravity_json_edit: CodeEdit
 # General Overlay Settings
 var scale_opt: OptionButton
 var chk_show_hud: CheckBox
+var chk_audio_enabled: CheckBox
+var chk_studio_audio: CheckBox
+var audio_vol_slider: HSlider
+var audio_vol_lbl: Label
 var chk_release_on_type: CheckBox
 var chk_ghost_mode: CheckBox
 var backend_info_lbl: Label
@@ -326,6 +330,63 @@ func _build_general_app_settings_card(parent: VBoxContainer) -> void:
 	)
 	card.add_child(chk_show_hud)
 
+	chk_audio_enabled = CheckBox.new()
+	chk_audio_enabled.text = "Enable desktop pet sound (muted by default)"
+	chk_audio_enabled.toggled.connect(func(on: bool) -> void:
+		if _updating_ui or overlay_app == null:
+			return
+		overlay_app.audio_enabled = on
+		overlay_app.apply_audio_preferences()
+		overlay_app._save_preferences()
+		_emit_fb("Desktop pet sound enabled." if on else "Desktop pet sound muted.", "info")
+	)
+	card.add_child(chk_audio_enabled)
+
+	chk_studio_audio = CheckBox.new()
+	chk_studio_audio.text = "Play sound in Pet Studio preview and audio editor"
+	chk_studio_audio.toggled.connect(func(on: bool) -> void:
+		if _updating_ui or overlay_app == null:
+			return
+		overlay_app.studio_audio_enabled = on
+		overlay_app.apply_audio_preferences()
+		overlay_app._save_preferences()
+	)
+	card.add_child(chk_studio_audio)
+
+	var vol_row := HBoxContainer.new()
+	vol_row.add_theme_constant_override("separation", 8)
+	card.add_child(vol_row)
+	var vol_title := Label.new()
+	vol_title.text = "Volume:"
+	vol_row.add_child(vol_title)
+	audio_vol_slider = StudioTheme.make_slider(0.0, 100.0, 1.0, "Master volume for pet animations and Studio audio preview")
+	audio_vol_slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	audio_vol_slider.value_changed.connect(func(v: float) -> void:
+		if audio_vol_lbl != null:
+			audio_vol_lbl.text = "%d%%" % int(round(v))
+		if _updating_ui or overlay_app == null:
+			return
+		overlay_app.audio_volume = clampf(v / 100.0, 0.0, 1.0)
+		overlay_app.apply_audio_preferences()
+		overlay_app._save_preferences()
+	)
+	vol_row.add_child(audio_vol_slider)
+	audio_vol_lbl = Label.new()
+	audio_vol_lbl.text = "80%"
+	audio_vol_lbl.custom_minimum_size = Vector2(38, 0)
+	audio_vol_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	vol_row.add_child(audio_vol_lbl)
+	var btn_test_snd := Button.new()
+	btn_test_snd.text = "Test"
+	StudioTheme.set_icon(btn_test_snd, "audio")
+	btn_test_snd.tooltip_text = "Play a short chime at the current volume"
+	btn_test_snd.pressed.connect(func() -> void:
+		if overlay_app != null and overlay_app.rig != null:
+			overlay_app.rig.ensure_audio_controller().play_test_chime()
+			_emit_fb("Test sound played at %d%% volume." % int(round(audio_vol_slider.value)), "info")
+	)
+	vol_row.add_child(btn_test_snd)
+
 	chk_release_on_type = CheckBox.new()
 	chk_release_on_type.text = "Resume automatic reactions when I start typing"
 	chk_release_on_type.toggled.connect(func(on: bool) -> void:
@@ -552,6 +613,11 @@ func refresh_all() -> void:
 		typing_opt.select(response)
 		_typing_help.text = TYPING_HELP[response]
 		chk_show_hud.set_pressed_no_signal(bool(overlay_app.show_hud_pill))
+		chk_audio_enabled.set_pressed_no_signal(bool(overlay_app.audio_enabled))
+		chk_studio_audio.set_pressed_no_signal(bool(overlay_app.studio_audio_enabled))
+		var vol_pct: float = round(float(overlay_app.audio_volume) * 100.0)
+		audio_vol_slider.set_value_no_signal(vol_pct)
+		audio_vol_lbl.text = "%d%%" % int(vol_pct)
 		chk_release_on_type.set_pressed_no_signal(bool(overlay_app.manual_release_on_type))
 		if overlay_app.x11_bridge != null:
 			chk_ghost_mode.set_pressed_no_signal(bool(overlay_app.x11_bridge.ghost_mode))

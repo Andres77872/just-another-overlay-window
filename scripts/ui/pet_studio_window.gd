@@ -30,6 +30,8 @@ var _read_only := false
 var working_manifest: Dictionary = {}
 var working_textures: Dictionary = {}
 var working_models_3d: Dictionary = {}
+var working_audio: Dictionary = {}
+var working_audio_meta: Dictionary = {}
 var _is_dirty := false
 
 # Core Visual Modules & Layout Containers
@@ -244,6 +246,8 @@ var fd_ase_json: FileDialog
 var fd_create_3d_pet: FileDialog
 var fd_replace_3d_model: FileDialog
 var fd_import_vrma_clip: FileDialog
+var fd_import_audio: FileDialog
+var audio_panel: StudioAudioPanel
 var fd_export_baked_glb: FileDialog
 var fd_export_vrma: FileDialog
 var fd_export_motions: FileDialog
@@ -466,7 +470,7 @@ func load_pet_for_editing(pet_id: String, preserve_cam: bool = true) -> void:
 	if data.is_empty():
 		return
 	if data.manifest.rig_mode == "3d":
-		var problem := canvas_3d_view.load_rig_data_3d(data.manifest, data.textures, data.models_3d, preserve_cam)
+		var problem := canvas_3d_view.load_rig_data_3d(data.manifest, data.textures, data.models_3d, preserve_cam, data.get("audio_streams", {}))
 		if not problem.is_empty():
 			_set_feedback(problem, "error")
 			_refresh_library_tab()
@@ -486,6 +490,8 @@ func load_pet_for_editing(pet_id: String, preserve_cam: bool = true) -> void:
 	working_manifest = (data["manifest"] as Dictionary).duplicate(true)
 	working_textures = (data["textures"] as Dictionary).duplicate()
 	working_models_3d = (data.get("models_3d", {}) as Dictionary).duplicate()
+	working_audio = (data.get("audio_streams", {}) as Dictionary).duplicate()
+	working_audio_meta = (data.get("audio_meta", {}) as Dictionary).duplicate(true)
 
 	var is_3d := _is_3d_pet()
 	if canvas_view != null:
@@ -504,7 +510,7 @@ func load_pet_for_editing(pet_id: String, preserve_cam: bool = true) -> void:
 		var nodes: Array = working_manifest.get("nodes", [])
 		selected_node_idx = 0 if nodes.size() > 0 else -1
 		canvas_view.selected_idx = selected_node_idx
-		canvas_view.load_rig_data(working_manifest, working_textures, preserve_cam)
+		canvas_view.load_rig_data(working_manifest, working_textures, preserve_cam, working_audio)
 		dope_sheet.set_3d_bone_names([])
 
 	if engine_vis != null:
@@ -622,6 +628,7 @@ func _sync_pet_access() -> void:
 	menu.set_item_disabled(menu.get_item_index(20), _read_only or is_3d)
 	menu.set_item_disabled(menu.get_item_index(21), is_3d)
 	menu.set_item_disabled(menu.get_item_index(23), not is_3d)
+	menu.set_item_disabled(menu.get_item_index(24), _read_only)
 	_workspace_btns[WorkspaceMode.TRIGGERS_AND_ZONES].disabled = _read_only
 	_workspace_btns[WorkspaceMode.RIG_AND_ANIM].text = "Preview" if _read_only else "Rig & Animation"
 	if _workspace_btns[right_tabs.current_tab].disabled:
@@ -702,6 +709,7 @@ func _restore_step(step: Dictionary) -> void:
 			scrub_time = 0.0
 	_undo_group = ""
 	_json_pending = false
+	_reload_missing_working_audio()
 	_rebuild_rig_preserving_state()
 	_refresh_editors()
 	# Undoing back to the file on disk leaves nothing to save.
@@ -949,7 +957,7 @@ func _rebuild_rig_preserving_state() -> void:
 		canvas_3d_view.preview_rig.sub_viewport.render_target_update_mode = SubViewport.UPDATE_WHEN_PARENT_VISIBLE if is_3d else SubViewport.UPDATE_DISABLED
 
 	if is_3d:
-		var problem := canvas_3d_view.load_rig_data_3d(working_manifest, working_textures, working_models_3d, true)
+		var problem := canvas_3d_view.load_rig_data_3d(working_manifest, working_textures, working_models_3d, true, working_audio)
 		if not problem.is_empty():
 			_set_feedback(problem, "error")
 			return
@@ -966,7 +974,7 @@ func _rebuild_rig_preserving_state() -> void:
 			vrm_3d_panel.bind_3d_context(working_manifest, canvas_3d_view.preview_rig, selected_node_idx)
 	else:
 		canvas_view.selected_idx = selected_node_idx
-		canvas_view.load_rig_data(working_manifest, working_textures, true)
+		canvas_view.load_rig_data(working_manifest, working_textures, true, working_audio)
 		dope_sheet.set_3d_bone_names([])
 		if canvas_view.is_scrubbing_mode and not active_clip_name.is_empty():
 			canvas_view.set_scrub_pose(active_clip_name, scrub_time, true)
@@ -974,11 +982,15 @@ func _rebuild_rig_preserving_state() -> void:
 	if engine_vis != null:
 		engine_vis.bind_engine(preview_rig, preview_behavior)
 	_sync_3d_ui_visibility()
+	_sync_dope_sheet_audio_durations()
 	dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
 	dope_sheet.set_playhead(scrub_time)
 	_refresh_motion_panel()
+	_refresh_audio_panel()
 
 func _process(delta: float) -> void:
+	var auditioning: bool = preview_rig != null and preview_rig.audio_controller != null and preview_rig.audio_controller.is_audition_playing()
+	PetAudioController.set_studio_audio_focus(visible and (is_playing_clip_preview or sim_wpm > 1.0 or auditioning or (_can_preview_keys() and has_focus())))
 	if motion_transport.visible:
 		motion_transport.reflect_time(scrub_time)
 	if is_playing_clip_preview and preview_rig != null:
@@ -1241,6 +1253,8 @@ func _build_top_header(parent: VBoxContainer) -> void:
 	fpop.add_icon_item(_menu_icon("grid"), "Import Aseprite sheet (PNG + JSON)…", 20)
 	fpop.add_icon_item(_menu_icon("grid"), "Open Multi-Grid", 21)
 	fpop.add_separator()
+	fpop.add_icon_item(_menu_icon("audio"), "Import audio (.wav / .ogg / .mp3)…", 24)
+	fpop.add_separator()
 	fpop.add_icon_item(_menu_icon("sliders"), "Settings and Studio MCP", 30)
 	fpop.add_icon_item(_menu_icon("help"), "Keyboard shortcuts", 31)
 	fpop.id_pressed.connect(_on_file_menu_action)
@@ -1326,6 +1340,11 @@ func _on_file_menu_action(id: int) -> void:
 				fd_export_baked_glb.popup_centered_ratio(0.68)
 			else:
 				_set_feedback("The baked .glb export applies only to 3D pets", "warn")
+		24:
+			if _read_only:
+				_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+			else:
+				fd_import_audio.popup_centered_ratio(0.68)
 		30:
 			switch_workspace_mode(WorkspaceMode.SETTINGS)
 		31:
@@ -1519,6 +1538,7 @@ func _build_bottom_timeline_pane(parent: VSplitContainer) -> void:
 		dope_sheet.set_playhead(0.0)
 		_sample_pose_into_kf_spins()
 		_refresh_motion_panel()
+		_refresh_audio_panel()
 	)
 	tbar.add_child(clip_opt)
 
@@ -1625,7 +1645,17 @@ func _build_bottom_timeline_pane(parent: VSplitContainer) -> void:
 		time_readout_lbl.text = "%.2f / %.2fs" % [t, dope_sheet._get_duration()]
 		_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
 		_sample_pose_into_kf_spins()
+		if audio_panel != null:
+			audio_panel.set_playhead_time(t)
 	)
+	dope_sheet.audio_cue_selected.connect(func(cid: String) -> void:
+		if audio_panel != null and inspector_subtabs != null:
+			inspector_subtabs.current_tab = 4
+			if not cid.is_empty():
+				audio_panel.select_cue_by_id(cid)
+	)
+	dope_sheet.audio_cue_moved.connect(_move_audio_cue_timestamp)
+	dope_sheet.audio_cue_deleted.connect(_delete_audio_cue_by_id)
 	dope_sheet.row_selected.connect(func(idx: int) -> void:
 		selected_node_idx = idx
 		if _is_3d_pet():
@@ -1782,6 +1812,35 @@ func _build_workspace_0_rig_and_anim(tabs: TabContainer) -> void:
 	inspector_subtabs.set_tab_title(1, "Clip and Pose")
 	inspector_subtabs.set_tab_title(2, "3D Model")
 	inspector_subtabs.set_tab_hidden(2, true)
+	audio_panel = StudioAudioPanel.new()
+	audio_panel.before_change.connect(push_undo_snapshot)
+	audio_panel.request_import_audio.connect(func() -> void:
+		if _read_only:
+			_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		else:
+			fd_import_audio.popup_centered_ratio(0.68)
+	)
+	audio_panel.feedback_requested.connect(_set_feedback)
+	audio_panel.cue_selected.connect(func(cid: String) -> void:
+		dope_sheet.selected_audio_cue_id = cid
+		dope_sheet.queue_redraw()
+	)
+	audio_panel.audio_manifest_changed.connect(func(summary: String, rebuild_rig: bool) -> void:
+		_mark_dirty(true)
+		if rebuild_rig:
+			_rebuild_rig_preserving_state()
+		else:
+			if preview_rig != null:
+				preview_rig.manifest["audio_assets"] = working_manifest.get("audio_assets", []).duplicate(true)
+				preview_rig.manifest["clips"] = working_manifest.get("clips", {}).duplicate(true)
+				preview_rig.set_audio_streams(working_audio)
+			_sync_dope_sheet_audio_durations()
+			dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
+		_sync_json_editor_from_manifest()
+		_set_feedback(summary, "success")
+	)
+	inspector_subtabs.add_child(audio_panel)
+	inspector_subtabs.set_tab_title(4, "Audio")
 
 func _build_builtin_preview(parent: Control) -> void:
 	var card := StudioTheme.make_card(parent, "Built-in · Read-only", StudioTheme.ACCENT_CYAN)
@@ -2613,6 +2672,8 @@ func _build_file_dialogs() -> void:
 	fd_export_vrma = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.vrma; VRM 1.0 animation"], _on_export_vrma)
 	fd_export_motions = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.zip; Collection of VRMA animations"], _on_export_motions)
 	fd_export_baked_glb = _make_fd(FileDialog.FILE_MODE_SAVE_FILE, ["*.glb; Binary glTF 2.0 3D scene (.glb)"], _on_export_baked_glb_picked)
+	fd_import_audio = _make_fd(FileDialog.FILE_MODE_OPEN_FILES, ["*.wav, *.ogg, *.mp3; Audio files (WAV, OGG, MP3)"], _on_import_audio_file)
+	fd_import_audio.files_selected.connect(_on_import_audio_files)
 
 func _make_fd(mode: FileDialog.FileMode, filters: Array, cb: Callable) -> FileDialog:
 	var fd := FileDialog.new()
@@ -2651,6 +2712,9 @@ func _on_files_dropped(files: PackedStringArray) -> void:
 				_on_import_external_vrma_clip(f)
 			else:
 				_set_feedback("Open a 3D avatar (.vrm / .glb) first to apply the .vrma file.", "warn")
+			return
+		elif ext in ["wav", "ogg", "mp3"]:
+			_on_import_audio_file(f)
 			return
 		elif ext in ["png", "webp"]:
 			if right_tabs != null and right_tabs.current_tab == WorkspaceMode.MULTI_GRID:
@@ -2820,7 +2884,9 @@ func _inspect_package_path(abs_path: String) -> void:
 	pack_inspector_lbl.pop()
 	pack_inspector_lbl.pop()
 	pack_inspector_lbl.add_text("%s\n" % info.description)
-	pack_inspector_lbl.add_text("Pieces %d   ·   Clips %d   ·   Rules %d   ·   Zones %d\n" % [info.node_count,info.clip_count,info.trigger_count,info.hitbox_count])
+	var audio_count: int = (info.get("audio", []) as Array).size()
+	var audio_part: String = "   ·   Audio %d" % audio_count if audio_count > 0 else ""
+	pack_inspector_lbl.add_text("Pieces %d   ·   Clips %d   ·   Rules %d   ·   Zones %d%s\n" % [info.node_count,info.clip_count,info.trigger_count,info.hitbox_count,audio_part])
 	pack_inspector_lbl.push_color(StudioTheme.ACCENT_AMBER if collision else StudioTheme.ACCENT_EMERALD)
 	if builtin:
 		pack_inspector_lbl.add_text("Built-in · To customize it, activate it and press \"Clone and Edit\".")
@@ -3075,8 +3141,10 @@ func _refresh_editors() -> void:
 	_sync_json_editor_from_manifest()
 	if frame_pixel_editor != null:
 		frame_pixel_editor.bind_pet_context(editing_pet_id, working_manifest, working_textures, selected_node_idx)
+	_sync_dope_sheet_audio_durations()
 	dope_sheet.set_timeline_data(working_manifest, active_clip_name, selected_node_idx)
 	dope_sheet.set_playhead(scrub_time)
+	_refresh_audio_panel()
 
 func _build_bone_search(parent: Control) -> void:
 	_bone_search_row.visible = false
@@ -3527,8 +3595,11 @@ func _on_clip_meta_edited(field := "") -> void:
 	if _is_3d_pet() and not is_equal_approx(clip_dur_spin.value, cdef.duration):
 		var ratio := clip_dur_spin.value / maxf(0.03, cdef.duration)
 		MotionTracks.scale_time(cdef.tracks_3d,ratio)
+		ManifestEdits.scale_clip_audio_times(cdef, ratio, clip_dur_spin.value)
 		scrub_time *= ratio
 		dope_sheet.motion_selection.clear()
+	elif not is_equal_approx(clip_dur_spin.value, float(cdef.get("duration", 1.0))):
+		ManifestEdits.scale_clip_audio_times(cdef, 1.0, clip_dur_spin.value)
 	cdef["duration"] = clip_dur_spin.value
 	cdef["loop"] = clip_loop_chk.button_pressed
 	var idx := clip_interp_opt.selected
@@ -3554,8 +3625,10 @@ func _toggle_clip_playback() -> void:
 			canvas_3d_view.play_from(active_clip_name, scrub_time)
 		else:
 			_set_active_stage_scrubbing_flag(false)
-			preview_rig.play_posture(active_clip_name, 0.0)
+			(preview_rig as CharacterRigRuntime).play_posture_from(active_clip_name, scrub_time)
 	else:
+		if preview_rig != null and preview_rig.audio_controller != null:
+			preview_rig.audio_controller.stop_clip_voices()
 		_set_active_stage_scrub_pose(active_clip_name, scrub_time, true)
 
 func _exit_scrub_mode() -> void:
@@ -4222,7 +4295,8 @@ func _save_working_pet() -> bool:
 	_finish_typing()
 	if _json_pending and not _apply_json_editor_to_manifest():
 		return false
-	var problem := PetPackIO.ManifestAudit.check(working_manifest, working_models_3d if _is_3d_pet() else working_textures)
+	_reload_missing_working_audio()
+	var problem := PetPackIO.ManifestAudit.check(working_manifest, working_models_3d if _is_3d_pet() else working_textures, true, working_audio, true)
 	if not problem.is_empty():
 		_set_feedback(problem, "error")
 		return false
@@ -4268,6 +4342,149 @@ func _leave_ghost_mode() -> void:
 
 func show_ghost_state(on: bool) -> void:
 	_ghost_chip.visible = on
+
+# ---------------------------------------------------------------------------
+# Audio Management & Timeline Helpers
+# ---------------------------------------------------------------------------
+func _reload_missing_working_audio() -> void:
+	var pdir: String = PetPackIO.get_pet_dir(editing_pet_id)
+	for arel in PetPackIO.referenced_audio_files(working_manifest):
+		if working_audio.has(arel) and working_audio[arel] != null:
+			continue
+		var aabs: String = ProjectSettings.globalize_path(pdir.path_join(arel))
+		if FileAccess.file_exists(aabs):
+			var abuf: PackedByteArray = FileAccess.get_file_as_bytes(aabs)
+			var ares: Dictionary = AudioSecurityValidator.validate_audio_buffer(abuf, arel)
+			if bool(ares.get("ok", false)):
+				working_audio[arel] = ares["stream"]
+				working_audio_meta[arel] = {
+					"file": arel,
+					"format": str(ares["format"]),
+					"duration": float(ares["duration"]),
+					"sample_rate": int(ares["sample_rate"]),
+					"stereo": bool(ares["stereo"]),
+					"bytes": int(ares["bytes"])
+				}
+
+func _sync_dope_sheet_audio_durations() -> void:
+	if dope_sheet == null:
+		return
+	var durs := {}
+	for rel in working_audio.keys():
+		var st: Variant = working_audio[rel]
+		if st is AudioStream:
+			durs[rel] = (st as AudioStream).get_length()
+	dope_sheet.audio_durations = durs
+
+func _refresh_audio_panel() -> void:
+	if audio_panel == null:
+		return
+	var ctrl: PetAudioController = preview_rig.ensure_audio_controller() if preview_rig != null else null
+	audio_panel.bind_context(working_manifest, working_audio, working_audio_meta, active_clip_name, scrub_time, ctrl)
+
+func _on_import_audio_file(abs_path: String) -> void:
+	_on_import_audio_files(PackedStringArray([abs_path]))
+
+func _on_import_audio_files(paths: PackedStringArray) -> void:
+	if _read_only:
+		_set_feedback(PetPackIO.BUILTIN_READ_ONLY, "warn")
+		return
+	var assets: Array = working_manifest.get("audio_assets", [])
+	var imported: int = 0
+	var last_err: String = ""
+	var last_name: String = ""
+	for abs_path in paths:
+		if assets.size() >= PetSchema.MAX_AUDIO_ASSETS:
+			last_err = "Maximum of %d audio assets reached." % PetSchema.MAX_AUDIO_ASSETS
+			break
+		var res: Dictionary = PetPackIO.import_external_audio_into_pet(editing_pet_id, abs_path)
+		if not bool(res.get("ok", false)):
+			last_err = str(res.get("error", "Audio rejected."))
+			continue
+		if imported == 0:
+			push_undo_snapshot()
+		var rel: String = str(res["rel_path"])
+		working_audio[rel] = res["stream"]
+		working_audio_meta[rel] = {
+			"file": rel,
+			"format": str(res["format"]),
+			"duration": float(res["duration"]),
+			"sample_rate": int(res["sample_rate"]),
+			"stereo": bool(res["stereo"]),
+			"bytes": int(res["bytes"])
+		}
+		var exists := false
+		for item in assets:
+			if item is Dictionary and str((item as Dictionary).get("file", "")) == rel:
+				exists = true
+				break
+		if not exists:
+			var aid: String = ManifestEdits.unique_id(abs_path.get_file().get_basename(), ManifestEdits.ids_of(assets))
+			var entry: Dictionary = PetSchema.make_default_audio_asset(aid, rel, abs_path.get_file().get_basename().capitalize())
+			assets.append(entry)
+			last_name = str(entry["name"])
+		else:
+			last_name = rel.get_file()
+		imported += 1
+	if imported == 0:
+		_set_feedback("Audio import failed: " + last_err, "error")
+		return
+	working_manifest["audio_assets"] = assets
+	_mark_dirty(true)
+	_rebuild_rig_preserving_state()
+	if audio_panel != null:
+		audio_panel.selected_asset_idx = assets.size() - 1
+		audio_panel.selected_cue_idx = -1
+		audio_panel.refresh_all()
+	if inspector_subtabs != null:
+		inspector_subtabs.current_tab = 4
+	_sync_json_editor_from_manifest()
+	var msg: String = "Imported '%s' into Audio library." % last_name if imported == 1 else "Imported %d audio files." % imported
+	if not last_err.is_empty():
+		msg += " Skipped: " + last_err
+	_set_feedback(msg, "success" if last_err.is_empty() else "warn")
+
+func _move_audio_cue_timestamp(cue_id: String, new_t: float) -> void:
+	if _read_only or active_clip_name.is_empty():
+		return
+	var clips: Dictionary = working_manifest.get("clips", {})
+	if not clips.has(active_clip_name):
+		return
+	var cues: Variant = (clips[active_clip_name] as Dictionary).get("audio", [])
+	if not (cues is Array):
+		return
+	for item in (cues as Array):
+		if item is Dictionary and str((item as Dictionary).get("id", "")) == cue_id:
+			push_undo_snapshot()
+			var dur: float = maxf(0.03, float((clips[active_clip_name] as Dictionary).get("duration", 1.0)))
+			(item as Dictionary)["t"] = clampf(snappedf(new_t, 0.001), 0.0, dur)
+			(cues as Array).sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["t"]) < float(b["t"]))
+			_mark_dirty(true)
+			_rebuild_rig_preserving_state()
+			_sync_json_editor_from_manifest()
+			_set_feedback("Audio cue '%s' moved to %.2fs." % [cue_id, float((item as Dictionary)["t"])], "info")
+			return
+
+func _delete_audio_cue_by_id(cue_id: String) -> void:
+	if _read_only or active_clip_name.is_empty():
+		return
+	var clips: Dictionary = working_manifest.get("clips", {})
+	if not clips.has(active_clip_name):
+		return
+	var cues: Variant = (clips[active_clip_name] as Dictionary).get("audio", [])
+	if not (cues is Array):
+		return
+	for i in range((cues as Array).size() - 1, -1, -1):
+		if (cues as Array)[i] is Dictionary and str(((cues as Array)[i] as Dictionary).get("id", "")) == cue_id:
+			push_undo_snapshot()
+			(cues as Array).remove_at(i)
+			if dope_sheet.selected_audio_cue_id == cue_id:
+				dope_sheet.selected_audio_cue_id = ""
+			_mark_dirty(true)
+			_rebuild_rig_preserving_state()
+			_sync_json_editor_from_manifest()
+			_set_feedback("Audio cue '%s' deleted from %s." % [cue_id, active_clip_name], "info")
+			return
 
 func _fill_clip_opt(opt: OptionButton, clips: Array[String], target: String) -> void:
 	opt.clear()

@@ -12,9 +12,39 @@ var action_player_b: AnimationPlayer
 # 2D part dictionary (kept on base for seamless Studio inspector compatibility)
 var node_entries: Dictionary = {}
 var typing_intensity := 0.0
+var audio_controller: PetAudioController = null
+var audio_role: String = "desktop" # "desktop" | "studio" | "muted"
 
 func is_3d_rig() -> bool:
 	return false
+
+func is_scrubbing() -> bool:
+	return false
+
+func ensure_audio_controller() -> PetAudioController:
+	if audio_controller == null:
+		audio_controller = PetAudioController.new()
+		audio_controller.name = "PetAudioController"
+		audio_controller.bound_rig = self
+		audio_controller.role = audio_role
+		add_child(audio_controller)
+	else:
+		audio_controller.bound_rig = self
+		audio_controller.role = audio_role
+	return audio_controller
+
+func set_audio_role(new_role: String) -> void:
+	audio_role = new_role
+	if audio_controller != null:
+		audio_controller.role = new_role
+		if new_role == "muted":
+			audio_controller.stop_all()
+
+func set_audio_streams(streams: Dictionary) -> void:
+	if audio_role == "muted":
+		return
+	var ctrl := ensure_audio_controller()
+	ctrl.set_streams(streams)
 
 func build_from_manifest(_raw_manifest: Dictionary, _loaded_textures: Dictionary, _loaded_models_3d: Dictionary = {}) -> void:
 	pass

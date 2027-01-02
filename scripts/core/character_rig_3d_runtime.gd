@@ -100,6 +100,9 @@ var _is_scrubbing := false
 func is_3d_rig() -> bool:
 	return true
 
+func is_scrubbing() -> bool:
+	return _is_scrubbing and (source_anim_player == null or not source_anim_player.is_playing())
+
 func _ready() -> void:
 	_ensure_3d_containers()
 
@@ -988,6 +991,8 @@ func play_posture(clip_name: String, blend_sec: float = 0.18) -> void:
 			_posture_blend_target = 1.0
 		_posture_blend_speed = 1.0 / clampf(blend_sec, 0.02, 3.0)
 	anim_tree.advance(0.0)
+	if audio_controller != null:
+		audio_controller.notify_channel_started(0, clip_name, 0.0)
 
 	# Energy saving in deep sleep clip: pause LookAt & SpringBone simulation when sleeping
 	var is_sleeping := ("sleep" in clip_name)
@@ -1031,6 +1036,8 @@ func play_action(clip_name: String, channel: int = 0) -> void:
 		_action_b_elapsed = 0.0
 		_action_b_len = maxf(0.04, anim.length)
 	anim_tree.advance(0.0)
+	if audio_controller != null:
+		audio_controller.notify_channel_started(1 if (channel % 2 == 0) else 2, clip_name, 0.0)
 
 static func _apply_oneshot_filters(oneshot: AnimationNodeOneShot, anim: Animation) -> void:
 	# Godot 4.8 serializes these paths as strings. Replace the entire mask
@@ -1057,6 +1064,8 @@ func scrub_clip_at(clip_name: String, time_sec: float) -> void:
 	if not has_clip(clip_name):
 		return
 	_is_scrubbing = true
+	if audio_controller != null:
+		audio_controller.stop_clip_voices()
 	anim_tree.active = false
 	if spring_simulator != null:
 		spring_simulator.active = false
@@ -1077,8 +1086,11 @@ func preview_from(clip_name: String, time_sec: float) -> void:
 	if not has_clip(clip_name):
 		return
 	var length := source_anim_player.get_animation(clip_name).length
-	scrub_clip_at(clip_name, time_sec if time_sec < length else 0.0)
+	var start_t: float = time_sec if time_sec < length else 0.0
+	scrub_clip_at(clip_name, start_t)
 	source_anim_player.play()
+	if audio_controller != null:
+		audio_controller.notify_preview_started(clip_name, start_t)
 
 func resume_reactive() -> void:
 	if _is_scrubbing:
@@ -1088,6 +1100,8 @@ func resume_reactive() -> void:
 
 func reset_to_rest_pose() -> void:
 	_is_scrubbing = true
+	if audio_controller != null:
+		audio_controller.stop_clip_voices()
 	anim_tree.active = false
 	# The last assigned animation can belong to a previous avatar.
 	# Skip seeking it. The following steps restore the current rig.

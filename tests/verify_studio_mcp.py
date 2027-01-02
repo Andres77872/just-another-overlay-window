@@ -64,11 +64,18 @@ class Studio:
                 if field in arguments:
                     self.actions.add((tool, arguments[field]))
         self.image = None
+        self.audio = None
         if len(blocks) > 1:
-            assert blocks[1]["mimeType"] == "image/png"
-            self.image = base64.b64decode(blocks[1]["data"], validate=True)
-            assert self.image.startswith(b"\x89PNG\r\n\x1a\n")
-            assert struct.unpack(">II", self.image[16:24]) == (data["width"], data["height"])
+            blk = blocks[1]
+            if blk.get("type") == "audio":
+                assert blk["mimeType"] in ("audio/wav", "audio/ogg", "audio/mpeg")
+                self.audio = base64.b64decode(blk["data"], validate=True)
+                assert len(self.audio) > 44
+            else:
+                assert blk["mimeType"] == "image/png"
+                self.image = base64.b64decode(blk["data"], validate=True)
+                assert self.image.startswith(b"\x89PNG\r\n\x1a\n")
+                assert struct.unpack(">II", self.image[16:24]) == (data["width"], data["height"])
         return data
 
     def control(self, action, **args):
@@ -369,6 +376,90 @@ class Studio:
         assert cell("revert")["color"] == "#ac37e2ff"
         print("OK · Multi-Grid, conversion, atlas, reversible editing, duplication and reimport", flush=True)
 
+    def audio_workflow(self, work):
+        import math
+
+        def make_wav_bytes(lead_s, tone_s, trail_s, freq=520.0, rate=44100, channels=2):
+            n_lead = int(round(lead_s * rate))
+            n_tone = int(round(tone_s * rate))
+            n_trail = int(round(trail_s * rate))
+            n = n_lead + n_tone + n_trail
+            pcm = bytearray(n * channels * 2)
+            for i in range(n_tone):
+                val = int(max(-32768, min(32767, round(math.sin(2.0 * math.pi * freq * i / rate) * 0.25 * 32767))))
+                for c in range(channels):
+                    struct.pack_into("<h", pcm, ((n_lead + i) * channels + c) * 2, val)
+            data_sz = len(pcm)
+            hdr = struct.pack("<4sI4s4sIHHIIHH4sI", b"RIFF", 36 + data_sz, b"WAVE",
+                              b"fmt ", 16, 1, channels, rate, rate * channels * 2, channels * 2, 16, b"data", data_sz)
+            return hdr + bytes(pcm)
+
+        wav_bytes = make_wav_bytes(0.10, 0.28, 0.10)
+        wav_b64 = base64.b64encode(wav_bytes).decode("ascii")
+        disk_wav = work / "mcp_click_src.wav"
+        disk_wav.write_bytes(make_wav_bytes(0.02, 0.20, 0.02, freq=740.0, channels=1))
+
+        # 1. Settings + list + security rejection on truncated RIFF
+        cfg = self.call("audio_manage", action="set_settings", audio_enabled=True, audio_volume=0.75, studio_audio_enabled=True)
+        assert cfg["audio"]["desktop_enabled"] and abs(cfg["audio"]["volume"] - 0.75) < 0.02
+        state = self.call("studio_get_state")
+        assert state["overlay"]["audio"]["desktop_enabled"]
+        self.call("audio_manage", action="list")
+        bad_riff = base64.b64encode(b"RIFF$\x00\x00\x00WAVEfmt ").decode("ascii")
+        self.call("audio_manage", action="import", audio_base64=bad_riff, format="wav", reject=True)
+
+        # 2. Inline base64 upload with immediate attach to idle clip
+        imp_inline = self.call("audio_manage", action="import", audio_base64=wav_b64,
+                               filename="mcp_chime.wav", format="wav", name="MCP Chime",
+                               clip_name="idle", t=0.05)
+        inline_id = imp_inline["asset"]["id"]
+        assert imp_inline["cue"]["file"] == imp_inline["asset"]["file"]
+
+        # 3. Local file path import + update_asset + upsert_cue + test_play
+        imp_disk = self.call("audio_manage", action="import", src_path=str(disk_wav), name="Disk Click")
+        disk_id = imp_disk["asset"]["id"]
+        upd = self.call("audio_manage", action="update_asset", asset_id=disk_id, name="Mechanical Click", default_volume_db=-3.0)
+        assert upd["asset"]["name"] == "Mechanical Click"
+        cued = self.call("audio_manage", action="upsert_cue", clip_name="tap_left", asset_id=disk_id,
+                         cue_id="click_cue", t=0.0, trim_start=0.01, trim_end=0.18, volume_db=-4.0,
+                         pitch=1.05, pitch_jitter=0.04, fade_in=0.01, fade_out=0.02,
+                         stop_on_exit=False, chance=1.0, cooldown_sec=0.02)
+        assert len(cued["audio"]) == 1 and cued["audio"][0]["id"] == "click_cue"
+        self.call("audio_manage", action="test_play", clip_name="tap_left", cue_id="click_cue")
+        self.call("audio_manage", action="test_play", chime=True)
+
+        # 4. Exercise all 7 offline PCM edit operations (undo-safe versioned WAVs)
+        for op, extra in [
+            ("crop", {"start_sec": 0.05, "end_sec": 0.35}),
+            ("auto_trim", {"threshold_db": -42.0}),
+            ("normalize", {"target_db": -1.0}),
+            ("fade", {"fade_in_sec": 0.015, "fade_out_sec": 0.025}),
+            ("reverse", {}),
+            ("gain", {"gain_db": -2.0}),
+            ("optimize_mono_22k", {"max_rate_hz": 22050}),
+        ]:
+            ed = self.call("audio_manage", action="edit_asset", asset_id=inline_id, operation=op, **extra)
+            assert ed["operation"] == op and ed["new_file"].endswith(".wav")
+        assert ed["meta"]["sample_rate"] == 22050 and not ed["meta"]["stereo"]
+
+        # 5. Export audio back over MCP (both disk file AND inline audio_base64 / MCP audio block!)
+        exp = self.call("audio_manage", action="export", asset_id=inline_id,
+                        dest_path="mcp_exported_chime.wav", include_base64=True)
+        assert self.audio and self.audio.startswith(b"RIFF")
+        assert Path(exp["exported_path"]).read_bytes() == self.audio
+
+        # 6. Inline audio array on anim_upsert_clip + delete_cue + delete_asset + package round-trip
+        self.call("anim_upsert_clip", clip_name="tap_right", duration=0.14, loop=False,
+                  audio=[{"id": "right_tap", "asset_id": disk_id, "t": 0.0, "volume_db": -2.0}])
+        self.call("audio_manage", action="delete_cue", clip_name="tap_right", cue_id="right_tap")
+        self.call("audio_manage", action="delete_asset", asset_id=disk_id)
+        listing = self.call("audio_manage", action="list")
+        assert len(listing["audio_assets"]) == 1 and listing["audio_assets"][0]["id"] == inline_id
+        pack_res = self.call("pet_package", action="export", dest_path="mcp_audio_pack.petpack")
+        assert pack_res["audit"]["ok"] and len(pack_res["audit"]["audio"]) == 1
+        self.call("audio_manage", action="set_settings", audio_enabled=False, audio_volume=0.8, studio_audio_enabled=True)
+        print("OK · MCP audio upload (base64 & file), 7 PCM edits, cues, export block & .petpack audit", flush=True)
+
     def avatar(self, models):
         self.control("switch_workspace", workspace_mode=0)
         self.call("pet_create", name="Astro", template_id="astro_vrm_3d")
@@ -522,15 +613,16 @@ def exercise_mcp(work, models, *, bundle=None):
                 assert backends[-1] == "xwayland_xi2"
                 library = studio.call("pet_list_library")
                 catalog = {Path(p["path"]) for p in library["available_petpacks"]}
-                assert len(catalog) == 22 and catalog == set((app / "examples_packs").glob("*.petpack")), catalog
+                assert len(catalog) == 26 and catalog == set((app / "examples_packs").glob("*.petpack")), catalog
                 factory = {p["id"]: p["name"] for p in library["installed_pets"] if p["protected_builtin"]}
-                assert len(factory) == 12 and factory["nucleo_astral"] == "Astral Core KPM"
+                assert len(factory) == 16 and factory["nucleo_astral"] == "Astral Core KPM"
                 assert factory["bonsai_faro"] == "Bonsai of Light"
                 for path in sorted(catalog):
                     studio.call("pet_package", action="inspect", path=str(path))
-                print("OK · Linux export, native counter, 12 built-ins and 22 readable packages", flush=True)
+                print("OK · Linux export, native counter, 16 built-ins and 26 readable packages", flush=True)
             studio.discovery()
             studio.author_2d()
+            studio.audio_workflow(work)
             studio.sprite_import(work)
             studio.grid(app)
             studio.avatar(models)

@@ -8,12 +8,16 @@ signal selection_moved(items: Array, offset: float)
 signal expression_selected(name: String)
 signal motion_view_changed()
 signal keyframe_deleted(node_id: String, kf_time: float)
+signal audio_cue_selected(cue_id: String)
+signal audio_cue_moved(cue_id: String, new_time: float)
+signal audio_cue_deleted(cue_id: String)
 
 const SIDEBAR_W := 196.0
 const RULER_H := 26.0
 const ROW_H := 24.0
 const RIGHT_PAD := 22.0
 const EXPR_ROW_ID := "__expressions__"
+const AUDIO_ROW_ID := "__audio__"
 
 var manifest: Dictionary = {}
 var active_clip_name := "idle"
@@ -34,6 +38,11 @@ var snap_fps := 0
 var _rows_3d: Array[Dictionary] = []
 var _key_times := {}
 var _active_expr := ""
+var audio_durations: Dictionary = {} # rel_path -> duration_sec
+var selected_audio_cue_id := ""
+var _dragging_audio_cue_id := ""
+var _drag_audio_orig_t := -1.0
+var _drag_audio_cur_t := -1.0
 
 
 var _scrubbing_playhead := false
@@ -175,14 +184,22 @@ func _is_3d_mode() -> bool:
 func _get_rows_list() -> Array[Dictionary]:
 	var rows: Array[Dictionary] = []
 	if _is_3d_mode():
-		return _rows_3d
+		rows.append_array(_rows_3d)
 	else:
 		var nodes: Array = manifest.get("nodes", [])
 		for nd in nodes:
 			if nd is Dictionary:
 				var nid := str(nd.get("id", ""))
 				rows.append({"id": nid, "label": nid, "is_expr": false})
+	var has_audio: bool = not _get_clip_audio().is_empty() or not (manifest.get("audio_assets", []) as Array).is_empty()
+	if has_audio:
+		rows.append({"id": AUDIO_ROW_ID, "label": "Audio", "is_expr": false, "index": -1})
 	return rows
+
+func _get_clip_audio() -> Array:
+	var cdef := _get_clip_def()
+	var a: Variant = cdef.get("audio", [])
+	return a if (a is Array) else []
 
 func _get_clip_def() -> Dictionary:
 	var clips: Dictionary = manifest.get("clips", {})
@@ -295,6 +312,9 @@ func _node_has_impulse(node_id: String) -> bool:
 
 func _get_row_badge(node_id: String) -> String:
 	var badge := ""
+	if node_id == AUDIO_ROW_ID:
+		var cues: Array = _get_clip_audio()
+		return "SFX:%d" % cues.size() if not cues.is_empty() else "SFX"
 	if _is_3d_mode():
 		var t3d := motion_tracks
 		if node_id.begins_with(Tracks.EXPRESSION_PREFIX):
@@ -374,17 +394,23 @@ func _draw() -> void:
 		var rlabel := str(rinfo["label"])
 
 		var selected: bool = i == selected_node_idx
-		if _is_3d_mode():
+		if nid == AUDIO_ROW_ID:
+			selected = not selected_audio_cue_id.is_empty()
+		elif _is_3d_mode():
 			selected = nid == _active_expr if not _active_expr.is_empty() else rinfo.index == selected_node_idx
 		var row_bg := Color(0.18, 0.28, 0.44, 0.72) if selected else (Color(0.09, 0.12, 0.18, 0.8) if i % 2 == 0 else Color(0.07, 0.10, 0.15, 0.8))
 		draw_rect(Rect2(0, ry, size.x, ROW_H), row_bg, true)
 		draw_line(Vector2(0, ry + ROW_H), Vector2(size.x, ry + ROW_H), Color(0.15, 0.20, 0.28), 1.0)
 
 		var badge := _get_row_badge(nid)
-		var label_col := Color(1.0, 0.92, 0.48) if selected else Color(0.86, 0.92, 1.0)
+		var label_col := Color(0.45, 0.94, 0.74) if nid == AUDIO_ROW_ID else (Color(1.0, 0.92, 0.48) if selected else Color(0.86, 0.92, 1.0))
 		draw_string(font, Vector2(10, ry + 16), rlabel, HORIZONTAL_ALIGNMENT_LEFT, 134, fsize, label_col)
 		if not badge.is_empty():
 			draw_string(font, Vector2(146, ry + 16), "[" + badge + "]", HORIZONTAL_ALIGNMENT_LEFT, 48, 10, Color(0.45, 0.92, 0.78))
+
+		if nid == AUDIO_ROW_ID:
+			_draw_audio_row_cues(ry, font)
+			continue
 
 		var ktimes := _collect_node_keyframe_times(nid)
 		var prev_kx := -999.0
@@ -444,6 +470,71 @@ func _get_tooltip(at: Vector2) -> String:
 		return "R rotation · P position · S scale" if _is_3d_mode() else "P position · R rotation · S scale · V drawing · I impulse"
 	return ""
 
+func _draw_audio_row_cues(ry: float, font: Font) -> void:
+	var cues: Array = _get_clip_audio()
+	var dur: float = _get_duration()
+	for item in cues:
+		if not (item is Dictionary):
+			continue
+		var cue: Dictionary = item
+		var cid: String = str(cue.get("id", ""))
+		var ct: float = _drag_audio_cur_t if (_dragging_audio_cue_id == cid) else float(cue.get("t", 0.0))
+		var file_rel: String = str(cue.get("file", ""))
+		var raw_len: float = maxf(0.05, float(audio_durations.get(file_rel, 0.25)))
+		var t_in: float = clampf(float(cue.get("trim_start", 0.0)), 0.0, raw_len)
+		var raw_out: float = float(cue.get("trim_end", 0.0))
+		var t_out: float = raw_len if raw_out <= t_in + 0.005 else clampf(raw_out, t_in + 0.01, raw_len)
+		var pitch: float = maxf(0.25, float(cue.get("pitch", 1.0)))
+		var span: float = maxf(0.03, (t_out - t_in) / pitch)
+		var end_t: float = minf(dur, ct + span)
+		var x0: float = _time_to_x(ct)
+		var x1: float = maxf(x0 + 14.0, _time_to_x(end_t))
+		if x1 < SIDEBAR_W or x0 > size.x:
+			continue
+		var clamped_x0: float = maxf(SIDEBAR_W, x0)
+		var bar_w: float = maxf(10.0, minf(size.x - 4.0, x1) - clamped_x0)
+		var is_sel: bool = cid == selected_audio_cue_id
+		var fill_col: Color = Color(0.16, 0.68, 0.56, 0.72) if is_sel else Color(0.12, 0.46, 0.42, 0.56)
+		var border_col: Color = Color(0.98, 0.86, 0.34, 0.95) if is_sel else Color(0.32, 0.88, 0.72, 0.85)
+		draw_rect(Rect2(clamped_x0, ry + 3.0, bar_w, ROW_H - 6.0), fill_col, true)
+		draw_rect(Rect2(clamped_x0, ry + 3.0, bar_w, ROW_H - 6.0), border_col, false, 1.4 if is_sel else 1.0)
+		if x0 >= SIDEBAR_W - 0.5:
+			_draw_diamond(Vector2(x0, ry + ROW_H * 0.5), 5.5 if is_sel else 4.5, border_col)
+		var tag: String = file_rel.get_file().get_basename()
+		if bar_w >= 26.0:
+			draw_string(font, Vector2(clamped_x0 + 7.0, ry + 15.0), tag, HORIZONTAL_ALIGNMENT_LEFT, bar_w - 10.0, 9, Color(0.94, 0.98, 1.0, 0.94))
+
+func _hit_audio_cue(mouse_x: float) -> String:
+	var cues: Array = _get_clip_audio()
+	var dur: float = _get_duration()
+	var best_id: String = ""
+	var best_dist: float = 10.0
+	for item in cues:
+		if not (item is Dictionary):
+			continue
+		var cue: Dictionary = item
+		var cid: String = str(cue.get("id", ""))
+		var x0: float = _time_to_x(float(cue.get("t", 0.0)))
+		var d: float = absf(mouse_x - x0)
+		if d <= best_dist:
+			best_dist = d
+			best_id = cid
+	if not best_id.is_empty():
+		return best_id
+	for item in cues:
+		if not (item is Dictionary):
+			continue
+		var cue: Dictionary = item
+		var cid: String = str(cue.get("id", ""))
+		var ct: float = float(cue.get("t", 0.0))
+		var file_rel: String = str(cue.get("file", ""))
+		var raw_len: float = maxf(0.05, float(audio_durations.get(file_rel, 0.25)))
+		var x0: float = _time_to_x(ct)
+		var x1: float = maxf(x0 + 14.0, _time_to_x(minf(dur, ct + raw_len)))
+		if mouse_x >= x0 - 4.0 and mouse_x <= x1 + 4.0:
+			return cid
+	return ""
+
 func _draw_diamond(c: Vector2, r: float, col: Color) -> void:
 	var pts := PackedVector2Array([
 		c + Vector2(0, -r), c + Vector2(r, 0), c + Vector2(0, r), c + Vector2(-r, 0)
@@ -477,6 +568,13 @@ func _gui_input(event: InputEvent) -> void:
 			if mb.pressed:
 				_handle_left_press(mb.position, rows, mb.shift_pressed or mb.ctrl_pressed)
 			else:
+				if not _dragging_audio_cue_id.is_empty():
+					var moved_id: String = _dragging_audio_cue_id
+					var new_t: float = _drag_audio_cur_t
+					_dragging_audio_cue_id = ""
+					if absf(new_t - _drag_audio_orig_t) >= 0.004:
+						audio_cue_moved.emit(moved_id, new_t)
+					queue_redraw()
 				if _dragging_kf:
 					_dragging_kf = false
 					if _is_3d_mode() and absf(_drag_kf_cur_t - _drag_kf_orig_t) >= Tracks.EPS:
@@ -489,7 +587,12 @@ func _gui_input(event: InputEvent) -> void:
 
 	elif event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
-		if _dragging_kf:
+		if not _dragging_audio_cue_id.is_empty():
+			_drag_audio_cur_t = _x_to_time(mm.position.x)
+			playhead_time = _drag_audio_cur_t
+			playhead_scrubbed.emit(playhead_time)
+			queue_redraw()
+		elif _dragging_kf:
 			_drag_kf_cur_t = _x_to_time(mm.position.x)
 			playhead_time = _drag_kf_cur_t
 			playhead_scrubbed.emit(playhead_time)
@@ -511,6 +614,25 @@ func _handle_left_press(pos: Vector2, rows: Array[Dictionary], multiple := false
 	var row := int(floor((pos.y - RULER_H + _scroll_y) / ROW_H))
 	if row >= 0 and row < rows.size():
 		var nid := str(rows[row]["id"])
+		if nid == AUDIO_ROW_ID:
+			if pos.x >= SIDEBAR_W:
+				var hit_cid: String = _hit_audio_cue(pos.x)
+				if not hit_cid.is_empty():
+					selected_audio_cue_id = hit_cid
+					audio_cue_selected.emit(hit_cid)
+					if not _read_only:
+						for item in _get_clip_audio():
+							if item is Dictionary and str((item as Dictionary).get("id", "")) == hit_cid:
+								_dragging_audio_cue_id = hit_cid
+								_drag_audio_orig_t = float((item as Dictionary).get("t", 0.0))
+								_drag_audio_cur_t = _drag_audio_orig_t
+								break
+					queue_redraw()
+					return
+			else:
+				audio_cue_selected.emit("")
+				queue_redraw()
+				return
 		var idx := int(rows[row].get("index",row))
 		_active_expr = nid if nid.begins_with(Tracks.EXPRESSION_PREFIX) else ""
 		if not _active_expr.is_empty():
@@ -550,6 +672,11 @@ func _handle_right_press(pos: Vector2, rows: Array[Dictionary]) -> void:
 	var row := int(floor((pos.y - RULER_H + _scroll_y) / ROW_H))
 	if row >= 0 and row < rows.size():
 		var nid := str(rows[row]["id"])
+		if nid == AUDIO_ROW_ID:
+			var hit_cid: String = _hit_audio_cue(pos.x)
+			if not hit_cid.is_empty():
+				audio_cue_deleted.emit(hit_cid)
+			return
 		var hit_t := _hit_keyframe_on_row(nid, pos.x)
 		if hit_t >= 0.0:
 			keyframe_deleted.emit(nid, hit_t)

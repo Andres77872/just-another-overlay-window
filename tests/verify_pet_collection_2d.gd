@@ -3,7 +3,8 @@ extends SceneTree
 ## Driven by run_pet_collection_2d.py inside its private X server. No simulated
 ## snapshots, clock changes or substitutes for the installed packages.
 const EXAMPLES := ["01_brizna", "02_nori", "03_ascua", "04_nacar", "05_cora",
-	"07_miso", "08_sumi", "09_selene", "10_rin"]
+	"07_miso", "08_sumi", "09_selene", "10_rin",
+	"11_hana", "12_kira", "13_yuki", "14_lina"]
 const MIMI := "06_mimi_astral"
 var work := OS.get_environment("PET_TEST_ROOT")
 var app: Node

@@ -7,6 +7,7 @@ const Edits := preload("res://scripts/studio/motion_edits_3d.gd")
 const Layer := preload("res://scripts/studio/motion_layer_3d.gd")
 const Recipes := preload("res://scripts/studio/motion_recipes_3d.gd")
 const Speech := preload("res://scripts/core/vrm/viseme_sequence.gd")
+const ManifestEdits := preload("res://scripts/studio/pet_manifest_edits.gd")
 var studio: Window
 var _keys := Tracks.empty()
 var _pose := Tracks.empty()
@@ -129,6 +130,8 @@ func command(id: String, options: Dictionary) -> void:
 				result = Recipes.build(rig, label)
 			else:
 				result = Recipes.repeat_cycle(clip, options.count)
+				if result.ok:
+					ManifestEdits.repeat_clip_audio(result.clip, clip.duration, options.count)
 			if not result.ok:
 				_feedback(result.error, true)
 				return
@@ -139,6 +142,7 @@ func command(id: String, options: Dictionary) -> void:
 				clip.tracks_3d = Tracks.mirrored(clip.tracks_3d,rig.humanoid_space)
 			if id == "reverse":
 				Tracks.backwards(clip.tracks_3d,clip.duration)
+				ManifestEdits.reverse_clip_audio_times(clip, clip.duration)
 			if Tracks.key_count(clip.tracks_3d) == 0:
 				_feedback("The clip contains no editable keys.",true)
 				return

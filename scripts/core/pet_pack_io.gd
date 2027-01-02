@@ -39,6 +39,10 @@ const BUILTIN_PACKS := {
 	"sumi": "res://examples_packs/08_sumi.petpack",
 	"selene": "res://examples_packs/09_selene.petpack",
 	"rin": "res://examples_packs/10_rin.petpack",
+	"hana": "res://examples_packs/11_hana.petpack",
+	"kira": "res://examples_packs/12_kira.petpack",
+	"yuki": "res://examples_packs/13_yuki.petpack",
+	"lina": "res://examples_packs/14_lina.petpack",
 }
 # Not an allowed package extension. Hidden files never travel in clones
 # or exports. The receipt belongs to the local installation, not its manifest.
@@ -296,15 +300,58 @@ static func load_pet(pet_id: String, prepare_input := false) -> Dictionary:
 					if not ebuf.is_empty():
 						models_3d[erel] = ebuf
 
+	var audio_streams := {}
+	var audio_meta := {}
+	for arel in referenced_audio_files(manifest):
+		var aabs: String = ProjectSettings.globalize_path(pdir.path_join(arel))
+		if FileAccess.file_exists(aabs):
+			var abuf: PackedByteArray = FileAccess.get_file_as_bytes(aabs)
+			var ares: Dictionary = AudioSecurityValidator.validate_audio_buffer(abuf, arel)
+			if bool(ares.get("ok", false)):
+				audio_streams[arel] = ares["stream"]
+				audio_meta[arel] = {
+					"file": arel,
+					"format": str(ares["format"]),
+					"duration": float(ares["duration"]),
+					"sample_rate": int(ares["sample_rate"]),
+					"stereo": bool(ares["stereo"]),
+					"bytes": int(ares["bytes"])
+				}
+
 	return {
 		"manifest": manifest,
 		"origin": pet_origin(manifest.id),
 		"textures": textures,
 		"input_masks": input_masks,
 		"models_3d": models_3d,
+		"audio_streams": audio_streams,
+		"audio_meta": audio_meta,
 		"preview": preview_tex,
 		"dir": pdir
 	}
+
+static func referenced_audio_files(manifest: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var seen := {}
+	var assets: Variant = manifest.get("audio_assets", [])
+	if assets is Array:
+		for item in (assets as Array):
+			if item is Dictionary:
+				var f: String = str((item as Dictionary).get("file", "")).strip_edges()
+				if PetSchema.is_safe_rel_path(f) and not seen.has(f):
+					seen[f] = true
+					out.append(f)
+	var clips: Variant = manifest.get("clips", {})
+	if clips is Dictionary:
+		for cdef in (clips as Dictionary).values():
+			if cdef is Dictionary and (cdef as Dictionary).get("audio") is Array:
+				for cue in ((cdef as Dictionary)["audio"] as Array):
+					if cue is Dictionary:
+						var cf: String = str((cue as Dictionary).get("file", "")).strip_edges()
+						if PetSchema.is_safe_rel_path(cf) and not seen.has(cf):
+							seen[cf] = true
+							out.append(cf)
+	return out
 
 static func _load_safe_3d_buffer(virtual_or_abs_path: String, label: String = "model.glb") -> PackedByteArray:
 	var result := _read_3d_file(virtual_or_abs_path, label)
@@ -393,6 +440,9 @@ static func save_pet_manifest(pet_id: String, raw_manifest: Dictionary) -> Error
 		for rel in _model_files(raw_manifest.model_3d):
 			if not FileAccess.file_exists(get_pet_dir(pet_id).path_join(rel)):
 				return ERR_FILE_MISSING_DEPENDENCIES
+	for arel in referenced_audio_files(raw_manifest):
+		if not FileAccess.file_exists(get_pet_dir(pet_id).path_join(arel)):
+			return ERR_FILE_MISSING_DEPENDENCIES
 	var clean_id := PetSchema.sanitize_slug(pet_id)
 	var m := PetSchema.validate_and_sanitize_manifest(raw_manifest)
 	m["id"] = clean_id
@@ -542,6 +592,63 @@ static func import_external_model_3d_into_pet(pet_id: String, src_abs_path: Stri
 		return asset
 	return store_3d_import(pet_id, asset)
 
+static func read_audio_import(src_abs_path: String) -> Dictionary:
+	if not FileAccess.file_exists(src_abs_path):
+		return {"ok": false, "error": "Audio file does not exist: " + src_abs_path}
+	var ext: String = src_abs_path.get_extension().to_lower()
+	if not (ext in AudioSecurityValidator.SUPPORTED_EXTS):
+		return {"ok": false, "error": "Unsupported audio format '.%s'. Use WAV, OGG, or MP3." % ext}
+	var file := FileAccess.open(src_abs_path, FileAccess.READ)
+	if file == null:
+		return {"ok": false, "error": "Could not open audio file: " + src_abs_path}
+	var length: int = file.get_length()
+	if length <= 0 or length > AudioSecurityValidator.MAX_AUDIO_BYTES:
+		file.close()
+		return {"ok": false, "error": "Audio file is empty or exceeds 12 MiB limit."}
+	var buf: PackedByteArray = file.get_buffer(length)
+	file.close()
+	var validated := AudioSecurityValidator.validate_audio_buffer(buf, src_abs_path.get_file(), ext)
+	if not bool(validated.get("ok", false)):
+		return validated
+	validated["buffer"] = buf
+	validated["slug"] = PetSchema.sanitize_slug(src_abs_path.get_file().get_basename())
+	return validated
+
+## Store audio bytes immutably under audio/ so Ctrl+Z can always revert to an earlier file.
+static func store_audio_buffer(pet_id: String, buf: PackedByteArray, base_slug: String, ext: String) -> Dictionary:
+	if is_builtin_pet(pet_id):
+		return {"ok": false, "error": BUILTIN_READ_ONLY}
+	var clean_ext: String = ext.to_lower().trim_prefix(".")
+	var slug: String = PetSchema.sanitize_slug(base_slug)
+	var validated := AudioSecurityValidator.validate_audio_buffer(buf, slug + "." + clean_ext, clean_ext)
+	if not bool(validated.get("ok", false)):
+		return validated
+	var pdir: String = ProjectSettings.globalize_path(get_pet_dir(pet_id))
+	var rel: String = "audio/%s.%s" % [slug, clean_ext]
+	var suffix: int = 2
+	while FileAccess.file_exists(pdir.path_join(rel)):
+		if FileAccess.get_file_as_bytes(pdir.path_join(rel)) == buf:
+			break
+		rel = "audio/%s_%d.%s" % [slug.left(52), suffix, clean_ext]
+		suffix += 1
+	var abs_dest: String = pdir.path_join(rel)
+	if not FileAccess.file_exists(abs_dest):
+		var err: Error = DirAccess.make_dir_recursive_absolute(abs_dest.get_base_dir())
+		if err == OK:
+			err = save_bytes(abs_dest, buf)
+		if err != OK:
+			return {"ok": false, "error": "Could not save %s (%s)." % [rel, error_string(err)]}
+	validated["rel_path"] = rel
+	return validated
+
+static func import_external_audio_into_pet(pet_id: String, src_abs_path: String) -> Dictionary:
+	if is_builtin_pet(pet_id):
+		return {"ok": false, "error": BUILTIN_READ_ONLY}
+	var asset := read_audio_import(src_abs_path)
+	if not bool(asset.get("ok", false)):
+		return asset
+	return store_audio_buffer(pet_id, asset["buffer"], str(asset["slug"]), str(asset["format"]))
+
 static func create_pet_from_external_3d_file(raw_name: String, path: String, preview: CharacterRig3DRuntime = null) -> Dictionary:
 	var asset := read_3d_import(path, false)
 	if not asset.ok:
@@ -586,10 +693,17 @@ static func export_petpack(pet_id: String, dest_abs_path: String) -> Error:
 		for rel in referenced:
 			if not files.has(rel):
 				return ERR_FILE_MISSING_DEPENDENCIES
+	var referenced_audio: Array[String] = referenced_audio_files(stored)
+	for arel in referenced_audio:
+		if not files.has(arel):
+			return ERR_FILE_MISSING_DEPENDENCIES
 	var contents := {}
 	var total := 0
 	for rel in files:
-		if rel.get_extension().to_lower() in ["glb", "vrm", "vrma"] and not referenced.has(rel):
+		var rext: String = rel.get_extension().to_lower()
+		if rext in ["glb", "vrm", "vrma"] and not referenced.has(rel):
+			continue
+		if rext in AudioSecurityValidator.SUPPORTED_EXTS and not referenced_audio.has(rel):
 			continue
 		if not PetSchema.is_safe_rel_path(rel):
 			continue
@@ -676,6 +790,8 @@ static func read_petpack(src_abs_path: String, keep_files := false, include_prev
 	var sprites_info: Array[Dictionary] = []
 	var models_3d_info: Array[Dictionary] = []
 	var audio_files: Array[String] = []
+	var audio_details: Array[Dictionary] = []
+	var audio_info := {}
 	var contents := {}
 	var sizes := {}
 	var seen := {}
@@ -739,8 +855,22 @@ static func read_petpack(src_abs_path: String, keep_files := false, include_prev
 					model_info[entry] = models_3d_info.back()
 				else:
 					blocked_files.append(entry + " (" + str(v3d.get("error", "Invalid 3D binary")) + ")")
-			elif ext in ["wav", "ogg"]:
-				audio_files.append(entry)
+			elif ext in AudioSecurityValidator.SUPPORTED_EXTS:
+				var va := AudioSecurityValidator.validate_audio_buffer(buf, entry, ext)
+				if bool(va.get("ok", false)):
+					audio_files.append(entry)
+					var ad := {
+						"file": entry,
+						"format": str(va["format"]),
+						"duration": float(va["duration"]),
+						"sample_rate": int(va["sample_rate"]),
+						"stereo": bool(va["stereo"]),
+						"bytes": buf.size()
+					}
+					audio_details.append(ad)
+					audio_info[entry] = ad
+				else:
+					blocked_files.append(entry + " (" + str(va.get("error", "Invalid audio binary")) + ")")
 
 	reader.close()
 
@@ -752,7 +882,7 @@ static func read_petpack(src_abs_path: String, keep_files := false, include_prev
 		}
 	if not has_manifest or manifest_dict.is_empty():
 		return {"ok": false, "error": "Missing valid manifest.json in the package."}
-	var problem := ManifestAudit.check(manifest_dict, model_info if manifest_dict.get("rig_mode") == "3d" else sizes)
+	var problem := ManifestAudit.check(manifest_dict, model_info if manifest_dict.get("rig_mode") == "3d" else sizes, true, audio_info, true)
 	if not problem.is_empty():
 		return {"ok": false, "error": problem}
 	manifest_dict = PetSchema.validate_and_sanitize_manifest(manifest_dict)
@@ -792,6 +922,7 @@ static func read_petpack(src_abs_path: String, keep_files := false, include_prev
 		"sprites": sprites_info,
 		"models_3d": models_3d_info,
 		"audio": audio_files,
+		"audio_info": audio_details,
 		"total_bytes": total_bytes,
 		"security_status": "Resources and manifest verified"
 	}

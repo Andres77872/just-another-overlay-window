@@ -13,6 +13,8 @@ const MAX_CONDITION_DEPTH := 8
 const MAX_GRIDS := 32
 const MAX_EXTERNAL_3D_CLIPS := 32
 const MAX_SPRING_CHAINS_3D := 64
+const MAX_AUDIO_ASSETS := 64
+const MAX_CLIP_AUDIO_CUES := 16
 const MAX_PACK_UNCOMPRESSED_BYTES := 96 * 1024 * 1024
 const MAX_IMAGE_DIMENSION := 8192
 
@@ -72,7 +74,7 @@ static func is_safe_rel_path(rel_path: String) -> bool:
 	var ext := rel_path.get_extension().to_lower()
 	if ext in ["gd", "gdc", "tres", "res", "tscn", "scn", "gltf", "so", "dll", "sh"]:
 		return false
-	return ext in ["png", "webp", "wav", "ogg", "json", "glb", "vrm", "vrma"]
+	return ext in ["png", "webp", "wav", "ogg", "mp3", "json", "glb", "vrm", "vrma"]
 
 static func sanitize_slug(raw: String) -> String:
 	var s := raw.to_lower().strip_edges()
@@ -109,6 +111,7 @@ static func make_empty_manifest(pet_id: String, pet_name: String) -> Dictionary:
 		"lighting_3d": default_lighting_3d_block(),
 		"reactive_3d": default_reactive_3d_block(),
 		"nodes": [],
+		"audio_assets": [],
 		"hitboxes": [
 			{
 				"id": "main_zone",
@@ -140,9 +143,39 @@ static func make_default_clip(duration: float = 1.0, loop: bool = false, interp:
 		"next_clip": "",        # Direct animation chain: when this clip finishes, automatically start next_clip!
 		"next_candidates": [],  # Optional weighted branching: [{ "clip": "anim_6a", "weight": 1.0 }, ...]
 		"impulses": [],
+		"audio": [],
 		"tracks": {},
 		"source": "auto",
 		"tracks_3d": {"bones": {}, "expressions": {}}
+	}
+
+static func make_default_audio_asset(asset_id: String, rel_file: String, display_name: String = "") -> Dictionary:
+	var clean_id: String = sanitize_slug(asset_id)
+	var title: String = display_name.strip_edges()
+	if title.is_empty():
+		title = clean_id.replace("_", " ").capitalize()
+	return {
+		"id": clean_id,
+		"file": rel_file,
+		"name": title.substr(0, 80),
+		"default_volume_db": 0.0
+	}
+
+static func make_default_audio_cue(cue_id: String, rel_file: String, at_sec: float = 0.0, stop_on_exit: bool = false) -> Dictionary:
+	return {
+		"id": sanitize_slug(cue_id),
+		"file": rel_file,
+		"t": maxf(0.0, snappedf(at_sec, 0.001)),
+		"trim_start": 0.0,
+		"trim_end": 0.0,
+		"volume_db": 0.0,
+		"pitch": 1.0,
+		"pitch_jitter": 0.0,
+		"fade_in": 0.0,
+		"fade_out": 0.0,
+		"stop_on_exit": stop_on_exit,
+		"chance": 1.0,
+		"cooldown_sec": 0.0
 	}
 
 static func make_empty_3d_manifest(pet_id: String, pet_name: String, model_rel_path: String, model_fmt: String = "auto") -> Dictionary:
@@ -598,7 +631,8 @@ static func validate_and_sanitize_manifest(raw: Dictionary) -> Dictionary:
 			clean_nodes.append(nd)
 	m["nodes"] = clean_nodes
 
-	# 3. Validate Interactive Pet Hitboxes (Click / Hover Zones on Pet)
+	# 3. Validate Interactive Pet Hitboxes (Click / Hover Zones on Pet) & Audio Assets
+	m["audio_assets"] = _sanitize_audio_assets(m.get("audio_assets", []))
 	m["hitboxes"] = [] if m.get("hitboxes") is Array and m.hitboxes.is_empty() else _sanitize_hitboxes(m.get("hitboxes", []))
 
 	# 4. Validate Unlimited Custom Clips (tags + next_clip chaining + tracks)
@@ -736,18 +770,99 @@ static func _sanitize_clip(cd: Dictionary) -> Dictionary:
 	if not (src in ["auto", "embedded", "builtin_humanoid", "vrma", "custom_3d"]):
 		src = "auto"
 
+	var dur: float = clampf(float(cd.get("duration", 1.0)), 0.03, 120.0)
 	return {
-		"duration": clampf(float(cd.get("duration", 1.0)), 0.03, 120.0),
+		"duration": dur,
 		"loop": bool(cd.get("loop", false)),
 		"interpolation": interp,
 		"tags": tags_clean,
 		"next_clip": next_c,
 		"next_candidates": next_cands,
 		"impulses": cd.get("impulses", []) if (cd.get("impulses") is Array) else [],
+		"audio": _sanitize_clip_audio(cd.get("audio", []), dur),
 		"tracks": cd.get("tracks", {}) if (cd.get("tracks") is Dictionary) else {},
 		"source": src,
 		"tracks_3d": _sanitize_tracks_3d(cd.get("tracks_3d", {}))
 	}
+
+static func _sanitize_audio_assets(raw_assets: Variant) -> Array:
+	var out: Array = []
+	if not (raw_assets is Array):
+		return out
+	var seen_ids := {}
+	var seen_files := {}
+	var raw_arr: Array = raw_assets
+	for i in range(mini(raw_arr.size(), MAX_AUDIO_ASSETS)):
+		var item: Variant = raw_arr[i]
+		if not (item is Dictionary):
+			continue
+		var d: Dictionary = item
+		var fpath: String = str(d.get("file", "")).strip_edges()
+		if not is_safe_rel_path(fpath) or not (fpath.get_extension().to_lower() in ["wav", "ogg", "mp3"]):
+			continue
+		if seen_files.has(fpath):
+			continue
+		var base_id: String = sanitize_slug(str(d.get("id", fpath.get_file().get_basename())))
+		var aid: String = base_id
+		var suffix: int = 2
+		while seen_ids.has(aid):
+			aid = "%s_%d" % [base_id.left(58), suffix]
+			suffix += 1
+		seen_ids[aid] = true
+		seen_files[fpath] = true
+		var nm: String = str(d.get("name", aid.replace("_", " ").capitalize())).strip_edges().substr(0, 80)
+		if nm.is_empty():
+			nm = aid
+		out.append({
+			"id": aid,
+			"file": fpath,
+			"name": nm,
+			"default_volume_db": clampf(float(d.get("default_volume_db", 0.0)), -40.0, 6.0)
+		})
+	return out
+
+static func _sanitize_clip_audio(raw_cues: Variant, clip_dur: float) -> Array:
+	var out: Array = []
+	if not (raw_cues is Array):
+		return out
+	var seen_ids := {}
+	var raw_arr: Array = raw_cues
+	for i in range(mini(raw_arr.size(), MAX_CLIP_AUDIO_CUES)):
+		var item: Variant = raw_arr[i]
+		if not (item is Dictionary):
+			continue
+		var d: Dictionary = item
+		var fpath: String = str(d.get("file", "")).strip_edges()
+		if not is_safe_rel_path(fpath) or not (fpath.get_extension().to_lower() in ["wav", "ogg", "mp3"]):
+			continue
+		var base_id: String = sanitize_slug(str(d.get("id", "cue_%d" % (i + 1))))
+		var cid: String = base_id
+		var suffix: int = 2
+		while seen_ids.has(cid):
+			cid = "%s_%d" % [base_id.left(58), suffix]
+			suffix += 1
+		seen_ids[cid] = true
+		var trim_s: float = clampf(float(d.get("trim_start", 0.0)), 0.0, 60.0)
+		var trim_e: float = clampf(float(d.get("trim_end", 0.0)), 0.0, 60.0)
+		if trim_e > 0.0 and trim_e <= trim_s + 0.01:
+			trim_e = 0.0
+		out.append({
+			"id": cid,
+			"file": fpath,
+			"t": clampf(snappedf(float(d.get("t", 0.0)), 0.001), 0.0, maxf(0.0, clip_dur)),
+			"trim_start": snappedf(trim_s, 0.001),
+			"trim_end": snappedf(trim_e, 0.001),
+			"volume_db": clampf(snappedf(float(d.get("volume_db", 0.0)), 0.1), -48.0, 12.0),
+			"pitch": clampf(snappedf(float(d.get("pitch", 1.0)), 0.01), 0.25, 4.0),
+			"pitch_jitter": clampf(snappedf(float(d.get("pitch_jitter", 0.0)), 0.01), 0.0, 0.5),
+			"fade_in": clampf(snappedf(float(d.get("fade_in", 0.0)), 0.001), 0.0, 10.0),
+			"fade_out": clampf(snappedf(float(d.get("fade_out", 0.0)), 0.001), 0.0, 10.0),
+			"stop_on_exit": bool(d.get("stop_on_exit", false)),
+			"chance": clampf(snappedf(float(d.get("chance", 1.0)), 0.01), 0.0, 1.0),
+			"cooldown_sec": clampf(snappedf(float(d.get("cooldown_sec", 0.0)), 0.01), 0.0, 60.0)
+		})
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["t"]) < float(b["t"]))
+	return out
 
 static func _sanitize_model_3d(raw_m3d: Variant) -> Dictionary:
 	var def := default_model_3d_block()

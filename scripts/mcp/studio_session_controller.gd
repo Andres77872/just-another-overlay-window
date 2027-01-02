@@ -154,6 +154,9 @@ func execute_command(method: String, params: Dictionary) -> Dictionary:
 		"anim.scrub_or_play":
 			return _cmd_anim_scrub_or_play(params)
 
+		"audio.manage":
+			return _cmd_audio_manage(params)
+
 		"behavior.set_standard_rules":
 			return _cmd_behavior_set_standard_rules(params)
 		"behavior.upsert_trigger":
@@ -219,7 +222,9 @@ func _begin_pet_mutation(raw_pet_id: Variant, allow_auto_open: bool = true) -> D
 			"studio": st,
 			"manifest": st.working_manifest.duplicate(true),
 			"textures": st.working_textures.duplicate(),
-			"models": st.working_models_3d.duplicate()
+			"models": st.working_models_3d.duplicate(),
+			"audio": st.working_audio.duplicate(),
+			"audio_meta": st.working_audio_meta.duplicate(true)
 		}
 
 	var loaded := PetPackIO.load_pet(pid)
@@ -232,16 +237,19 @@ func _begin_pet_mutation(raw_pet_id: Variant, allow_auto_open: bool = true) -> D
 		"studio": null,
 		"manifest": (loaded["manifest"] as Dictionary).duplicate(true),
 		"textures": loaded["textures"],
-		"models": loaded.get("models_3d", {})
+		"models": loaded.get("models_3d", {}),
+		"audio": (loaded.get("audio_streams", {}) as Dictionary).duplicate(),
+		"audio_meta": (loaded.get("audio_meta", {}) as Dictionary).duplicate(true)
 	}
 
 func _commit_pet_mutation(ctx: Dictionary, summary: String, force_save: bool = false, force_activate: bool = false) -> Dictionary:
 	var pid: String = str(ctx["pet_id"])
 	var raw: Dictionary = ctx.manifest
-	if raw.get("rig_mode") == "3d" or ctx.get("full_replace", false):
+	var audio_map: Dictionary = ctx.get("audio", {})
+	if raw.get("rig_mode") == "3d" or ctx.get("full_replace", false) or ctx.get("audit_audio", false):
 		if raw.get("rig_mode") != "3d":
 			_load_missing_textures(ctx)
-		var problem := PetPackIO.ManifestAudit.check(raw, ctx.models if raw.get("rig_mode") == "3d" else ctx.textures)
+		var problem := PetPackIO.ManifestAudit.check(raw, ctx.models if raw.get("rig_mode") == "3d" else ctx.textures, true, audio_map, ctx.get("audit_audio", false))
 		if not problem.is_empty():
 			return {"ok": false, "error": problem}
 	var clean_m: Dictionary = PetSchema.validate_and_sanitize_manifest(raw)
@@ -264,6 +272,8 @@ func _commit_pet_mutation(ctx: Dictionary, summary: String, force_save: bool = f
 			st.working_manifest = clean_m
 			st.working_textures = ctx.textures
 			st.working_models_3d = ctx.models
+			st.working_audio = audio_map
+			st.working_audio_meta = ctx.get("audio_meta", {})
 			if ctx.has("active_clip"):
 				st.active_clip_name = ctx.active_clip
 			if str(clean_m.get("rig_mode", "2d")) != "3d":
@@ -322,6 +332,12 @@ func _cmd_studio_get_state() -> Dictionary:
 				"action_b": rig.get_channel_playback_status(2) if rig != null else {}
 			},
 			"springs": rig.get_springs_status_summary() if rig != null else "",
+			"audio": {
+				"desktop_enabled": bool(overlay_app.audio_enabled),
+				"volume": snappedf(float(overlay_app.audio_volume), 0.01),
+				"studio_enabled": bool(overlay_app.studio_audio_enabled),
+				"studio_claiming_focus": bool(PetAudioController.studio_claiming_audio)
+			},
 			"metrics": overlay_app.metrics.get_snapshot() if overlay_app.metrics != null else {}
 		}
 
@@ -355,6 +371,7 @@ func _cmd_studio_get_state() -> Dictionary:
 			"redo_steps": st._redo_manifests.size(),
 			"node_count": part_or_bone_count,
 			"clip_count": (st.working_manifest.get("clips", {}) as Dictionary).size(),
+			"audio_asset_count": (st.working_manifest.get("audio_assets", []) as Array).size(),
 			"trigger_count": (st.working_manifest.get("triggers", []) as Array).size(),
 			"hitbox_count": (st.working_manifest.get("hitboxes", []) as Array).size(),
 			"pending_pixel_cells": st.frame_pixel_editor.drafts.count(st.editing_pet_id)
@@ -614,6 +631,16 @@ func _cmd_studio_control(params: Dictionary) -> Dictionary:
 			if params.has("show_hud_pill"):
 				overlay_app.show_hud_pill = bool(params["show_hud_pill"])
 				overlay_app.hud_panel.visible = overlay_app.show_hud_pill and not overlay_app.x11_bridge.ghost_mode
+			if params.has("audio_enabled"):
+				overlay_app.audio_enabled = bool(params["audio_enabled"])
+			if params.has("audio_volume"):
+				overlay_app.audio_volume = clampf(float(params["audio_volume"]), 0.0, 1.0)
+			if params.has("studio_audio_enabled"):
+				overlay_app.studio_audio_enabled = bool(params["studio_audio_enabled"])
+			if params.has("audio_enabled") or params.has("audio_volume") or params.has("studio_audio_enabled"):
+				overlay_app.apply_audio_preferences()
+				if st != null and st.settings_tab != null:
+					st.settings_tab.refresh_all()
 			if params.has("manual_release_on_type"):
 				overlay_app.manual_release_on_type = bool(params["manual_release_on_type"])
 			if params.has("ghost_mode"):
@@ -2009,6 +2036,16 @@ func _cmd_anim_upsert_clip(params: Dictionary) -> Dictionary:
 		cdef["next_candidates"] = params["next_candidates"]
 	if params.get("impulses") is Array:
 		cdef["impulses"] = params["impulses"]
+	if params.get("audio") is Array:
+		var resolved_cues: Array = []
+		for item in (params["audio"] as Array):
+			if item is Dictionary:
+				var cd: Dictionary = (item as Dictionary).duplicate(true)
+				if str(cd.get("file", "")).is_empty() and not str(cd.get("asset_id", "")).is_empty():
+					cd["file"] = _resolve_audio_asset_file(m, str(cd["asset_id"]), "")
+				resolved_cues.append(cd)
+		cdef["audio"] = resolved_cues
+		ctx["audit_audio"] = true
 	if params.has("source"):
 		cdef["source"] = str(params["source"])
 	if params.get("tracks") is Dictionary:
@@ -2558,6 +2595,435 @@ func _cmd_behavior_delete_trigger(params: Dictionary) -> Dictionary:
 	return _commit_pet_mutation(ctx, "Trigger '%s' deleted" % tid)
 
 # ---------------------------------------------------------------------------
+# 6b. Audio Upload, Asset Library, PCM Editing, Clip Cues & Settings
+# ---------------------------------------------------------------------------
+func _resolve_audio_asset_file(m: Dictionary, asset_id: String, file_path: String) -> String:
+	var f: String = file_path.strip_edges()
+	if not f.is_empty():
+		return f
+	var aid: String = PetSchema.sanitize_slug(asset_id) if not asset_id.strip_edges().is_empty() else ""
+	if aid.is_empty():
+		return ""
+	var assets: Variant = m.get("audio_assets", [])
+	if assets is Array:
+		for item in (assets as Array):
+			if item is Dictionary and str((item as Dictionary).get("id", "")) == aid:
+				return str((item as Dictionary).get("file", ""))
+	return ""
+
+func _audio_mime_for_format(fmt: String) -> String:
+	match fmt.to_lower():
+		"ogg": return "audio/ogg"
+		"mp3": return "audio/mpeg"
+		_: return "audio/wav"
+
+func _cmd_audio_manage(params: Dictionary) -> Dictionary:
+	var action: String = str(params.get("action", "list")).to_lower().strip_edges()
+
+	if action == "set_settings":
+		if overlay_app == null:
+			return {"ok": false, "error": "Main overlay not initialized."}
+		if params.has("audio_enabled"):
+			overlay_app.audio_enabled = bool(params["audio_enabled"])
+		if params.has("audio_volume"):
+			overlay_app.audio_volume = clampf(float(params["audio_volume"]), 0.0, 1.0)
+		if params.has("studio_audio_enabled"):
+			overlay_app.studio_audio_enabled = bool(params["studio_audio_enabled"])
+		overlay_app.apply_audio_preferences()
+		overlay_app._save_preferences()
+		var st_s := _get_studio_win()
+		if st_s != null and st_s.settings_tab != null:
+			st_s.settings_tab.refresh_all()
+		return {
+			"ok": true,
+			"audio": {
+				"desktop_enabled": bool(overlay_app.audio_enabled),
+				"volume": snappedf(float(overlay_app.audio_volume), 0.01),
+				"studio_enabled": bool(overlay_app.studio_audio_enabled)
+			}
+		}
+
+	if action == "list":
+		var pid: String = _resolve_target_pet_id(params.get("pet_id", ""))
+		var st := _get_studio_win()
+		var m: Dictionary = {}
+		var meta_map: Dictionary = {}
+		if st != null and st.editing_pet_id == pid:
+			m = st.working_manifest
+			meta_map = st.working_audio_meta
+		else:
+			var loaded := PetPackIO.load_pet(pid)
+			if loaded.is_empty():
+				return {"ok": false, "error": "Pet '%s' does not exist." % pid}
+			m = loaded["manifest"]
+			meta_map = loaded.get("audio_meta", {})
+
+		var clip_cues := {}
+		var uses_map := {}
+		var clips: Dictionary = m.get("clips", {})
+		for ck in clips.keys():
+			var cdef: Variant = clips[ck]
+			if cdef is Dictionary and (cdef as Dictionary).get("audio") is Array:
+				var arr: Array = (cdef as Dictionary)["audio"]
+				if not arr.is_empty():
+					clip_cues[str(ck)] = arr.duplicate(true)
+					for item in arr:
+						if item is Dictionary:
+							var frel: String = str((item as Dictionary).get("file", ""))
+							var ulist: Array = uses_map.get(frel, [])
+							if not ulist.has(str(ck)):
+								ulist.append(str(ck))
+							uses_map[frel] = ulist
+
+		var assets_out: Array = []
+		var raw_assets: Array = m.get("audio_assets", [])
+		for item in raw_assets:
+			if item is Dictionary:
+				var d: Dictionary = (item as Dictionary).duplicate(true)
+				var frel: String = str(d.get("file", ""))
+				var mt: Dictionary = meta_map.get(frel, {})
+				d["format"] = str(mt.get("format", frel.get_extension().to_lower()))
+				d["duration"] = float(mt.get("duration", 0.0))
+				d["sample_rate"] = int(mt.get("sample_rate", 0))
+				d["stereo"] = bool(mt.get("stereo", false))
+				d["bytes"] = int(mt.get("bytes", 0))
+				d["used_by_clips"] = uses_map.get(frel, [])
+				assets_out.append(d)
+
+		return {
+			"ok": true,
+			"pet_id": pid,
+			"audio_assets": assets_out,
+			"clip_cues": clip_cues,
+			"settings": {
+				"desktop_enabled": bool(overlay_app.audio_enabled) if overlay_app != null else false,
+				"volume": snappedf(float(overlay_app.audio_volume), 0.01) if overlay_app != null else 0.8,
+				"studio_enabled": bool(overlay_app.studio_audio_enabled) if overlay_app != null else true
+			}
+		}
+
+	if action == "export":
+		var pid: String = _resolve_target_pet_id(params.get("pet_id", ""))
+		var st := _get_studio_win()
+		var m: Dictionary = st.working_manifest if (st != null and st.editing_pet_id == pid) else PetPackIO.load_pet(pid).get("manifest", {})
+		if m.is_empty():
+			return {"ok": false, "error": "Pet '%s' does not exist." % pid}
+		var rel: String = _resolve_audio_asset_file(m, str(params.get("asset_id", "")), str(params.get("file", "")))
+		if rel.is_empty() or not PetSchema.is_safe_rel_path(rel):
+			return {"ok": false, "error": "Specify a valid asset_id or file to export."}
+		var abs_src: String = ProjectSettings.globalize_path(PetPackIO.get_pet_dir(pid).path_join(rel))
+		if not FileAccess.file_exists(abs_src):
+			return {"ok": false, "error": "Audio file not found on disk: " + rel}
+		var raw: PackedByteArray = FileAccess.get_file_as_bytes(abs_src)
+		var fmt: String = rel.get_extension().to_lower()
+		var out_res: Dictionary = {
+			"ok": true,
+			"pet_id": pid,
+			"file": rel,
+			"format": fmt,
+			"bytes": raw.size(),
+			"audio_mime_type": _audio_mime_for_format(fmt)
+		}
+		var dest_raw: String = str(params.get("dest_path", "")).strip_edges()
+		if not dest_raw.is_empty() or not bool(params.get("include_base64", false)):
+			var guard := McpPathGuard.resolve_safe_export_path(dest_raw, fmt, pid + "_" + rel.get_file().get_basename())
+			if not bool(guard.get("ok", false)):
+				return guard
+			var err: Error = PetPackIO.save_bytes(str(guard["path"]), raw)
+			if err != OK:
+				return {"ok": false, "error": "Could not write exported audio (%s)." % error_string(err)}
+			out_res["exported_path"] = str(guard["path"])
+		if bool(params.get("include_base64", false)):
+			if raw.size() > 4 * 1024 * 1024:
+				return {"ok": false, "error": "Audio file exceeds 4 MiB inline base64 transfer limit. Export to dest_path instead."}
+			out_res["audio_base64"] = Marshalls.raw_to_base64(raw)
+		return out_res
+
+	if action == "test_play":
+		var pid: String = _resolve_target_pet_id(params.get("pet_id", ""))
+		var st := _get_studio_win()
+		var ctrl: PetAudioController = null
+		if st != null and st.preview_rig != null:
+			ctrl = st.preview_rig.ensure_audio_controller()
+		elif overlay_app != null and overlay_app.rig != null:
+			ctrl = overlay_app.rig.ensure_audio_controller()
+		if ctrl == null:
+			return {"ok": false, "error": "No active rig available for audio playback."}
+		if bool(params.get("chime", false)):
+			var vid: int = ctrl.play_test_chime()
+			return {"ok": true, "played": "test_chime", "voice_id": vid}
+		var m: Dictionary = st.working_manifest if (st != null and st.editing_pet_id == pid) else PetPackIO.load_pet(pid).get("manifest", {})
+		var streams: Dictionary = st.working_audio if (st != null and st.editing_pet_id == pid) else PetPackIO.load_pet(pid).get("audio_streams", {})
+		var rel: String = _resolve_audio_asset_file(m, str(params.get("asset_id", "")), str(params.get("file", "")))
+		var trim_s: float = float(params.get("trim_start", 0.0))
+		var trim_e: float = float(params.get("trim_end", 0.0))
+		var vol_db: float = float(params.get("volume_db", 0.0))
+		var pitch: float = float(params.get("pitch", 1.0))
+		var fi: float = float(params.get("fade_in", 0.0))
+		var fo: float = float(params.get("fade_out", 0.0))
+		var cname: String = PetSchema.sanitize_slug(str(params.get("clip_name", ""))) if not str(params.get("clip_name", "")).strip_edges().is_empty() else ""
+		var cid: String = PetSchema.sanitize_slug(str(params.get("cue_id", ""))) if not str(params.get("cue_id", "")).strip_edges().is_empty() else ""
+		if not cname.is_empty() and not cid.is_empty():
+			var cues: Variant = (m.get("clips", {}) as Dictionary).get(cname, {}).get("audio", [])
+			if cues is Array:
+				for item in (cues as Array):
+					if item is Dictionary and str((item as Dictionary).get("id", "")) == cid:
+						var cd: Dictionary = item
+						rel = str(cd.get("file", rel))
+						trim_s = float(cd.get("trim_start", 0.0))
+						trim_e = float(cd.get("trim_end", 0.0))
+						vol_db = float(cd.get("volume_db", 0.0))
+						pitch = float(cd.get("pitch", 1.0))
+						fi = float(cd.get("fade_in", 0.0))
+						fo = float(cd.get("fade_out", 0.0))
+						break
+		var stream: AudioStream = streams.get(rel, null)
+		if stream == null:
+			return {"ok": false, "error": "Audio stream not found for '%s'." % rel}
+		var vid: int = ctrl.play_audition(stream, trim_s, trim_e, vol_db, pitch, fi, fo)
+		return {"ok": true, "played": rel, "voice_id": vid, "duration": snappedf(stream.get_length(), 0.001)}
+
+	# Mutating actions require an editable custom pet
+	var ctx := _begin_pet_mutation(params.get("pet_id", ""))
+	if not bool(ctx.get("ok", false)):
+		return ctx
+	var m: Dictionary = ctx["manifest"]
+	var pid: String = str(ctx["pet_id"])
+	var audio_map: Dictionary = ctx["audio"]
+	var meta_map: Dictionary = ctx["audio_meta"]
+	if not (m.get("audio_assets") is Array):
+		m["audio_assets"] = []
+	var assets: Array = m["audio_assets"]
+
+	match action:
+		"import":
+			if assets.size() >= PetSchema.MAX_AUDIO_ASSETS:
+				return {"ok": false, "error": "Maximum of %d audio assets reached." % PetSchema.MAX_AUDIO_ASSETS}
+			var stored: Dictionary = {}
+			var base_name: String = str(params.get("filename", params.get("name", "sound"))).strip_edges()
+			var b64: String = str(params.get("audio_base64", "")).strip_edges()
+			var src_p: String = str(params.get("src_path", "")).strip_edges()
+			if not b64.is_empty():
+				var raw: PackedByteArray = Marshalls.base64_to_raw(b64)
+				if raw.is_empty():
+					return {"ok": false, "error": "Invalid or empty audio_base64 payload."}
+				var fmt_hint: String = str(params.get("format", base_name.get_extension())).to_lower().trim_prefix(".")
+				var fmt: String = AudioSecurityValidator.detect_format(raw, fmt_hint)
+				if fmt.is_empty():
+					return {"ok": false, "error": "Could not detect audio format (use format='wav', 'ogg', or 'mp3')."}
+				var slug: String = PetSchema.sanitize_slug(base_name.get_basename() if not base_name.is_empty() else "sound")
+				stored = PetPackIO.store_audio_buffer(pid, raw, slug, fmt)
+			elif not src_p.is_empty():
+				var chk := McpPathGuard.validate_safe_import_path(src_p, AudioSecurityValidator.SUPPORTED_EXTS)
+				if not bool(chk.get("ok", false)):
+					return chk
+				var safe_src: String = str(chk["path"])
+				if base_name == "sound" or base_name.is_empty():
+					base_name = safe_src.get_file().get_basename()
+				stored = PetPackIO.import_external_audio_into_pet(pid, safe_src)
+			else:
+				return {"ok": false, "error": "Provide either src_path or audio_base64 to import audio."}
+
+			if not bool(stored.get("ok", false)):
+				return stored
+			var rel: String = str(stored["rel_path"])
+			audio_map[rel] = stored["stream"]
+			var mt := {
+				"file": rel,
+				"format": str(stored["format"]),
+				"duration": float(stored["duration"]),
+				"sample_rate": int(stored["sample_rate"]),
+				"stereo": bool(stored["stereo"]),
+				"bytes": int(stored["bytes"])
+			}
+			meta_map[rel] = mt
+
+			var entry: Dictionary = {}
+			for item in assets:
+				if item is Dictionary and str((item as Dictionary).get("file", "")) == rel:
+					entry = item
+					break
+			if entry.is_empty():
+				var wanted_id: String = str(params.get("asset_id", base_name.get_basename())).strip_edges()
+				var aid: String = Edits.unique_id(wanted_id if not wanted_id.is_empty() else rel.get_file().get_basename(), Edits.ids_of(assets))
+				var disp: String = str(params.get("name", base_name.get_basename().capitalize())).strip_edges()
+				entry = PetSchema.make_default_audio_asset(aid, rel, disp)
+				if params.has("default_volume_db"):
+					entry["default_volume_db"] = clampf(float(params["default_volume_db"]), -40.0, 6.0)
+				assets.append(entry)
+
+			var created_cue: Dictionary = {}
+			var attach_clip: String = str(params.get("clip_name", "")).strip_edges()
+			if not attach_clip.is_empty():
+				var ck: String = PetSchema.sanitize_slug(attach_clip)
+				var clips: Dictionary = m.get("clips", {})
+				if not clips.has(ck):
+					return {"ok": false, "error": "Target clip '%s' does not exist." % ck}
+				var cdef: Dictionary = clips[ck]
+				if not (cdef.get("audio") is Array):
+					cdef["audio"] = []
+				var cues: Array = cdef["audio"]
+				var cid: String = Edits.unique_id(str(params.get("cue_id", entry["id"])), Edits.ids_of(cues))
+				created_cue = PetSchema.make_default_audio_cue(cid, rel, float(params.get("t", 0.0)), bool(params.get("stop_on_exit", bool(cdef.get("loop", false)))))
+				cues.append(created_cue)
+				ctx.active_clip = ck
+
+			ctx["audit_audio"] = true
+			var res := _commit_pet_mutation(ctx, "Imported audio '%s'" % rel)
+			res.erase("manifest")
+			res["asset"] = entry
+			res["meta"] = mt
+			if not created_cue.is_empty():
+				res["cue"] = created_cue
+			return res
+
+		"update_asset":
+			var rel: String = _resolve_audio_asset_file(m, str(params.get("asset_id", "")), str(params.get("file", "")))
+			if rel.is_empty():
+				return {"ok": false, "error": "Audio asset not found."}
+			var target: Dictionary = {}
+			for item in assets:
+				if item is Dictionary and str((item as Dictionary).get("file", "")) == rel:
+					target = item
+					break
+			if target.is_empty():
+				return {"ok": false, "error": "Audio asset '%s' is not registered." % rel}
+			if params.has("name"):
+				var nm: String = str(params["name"]).strip_edges().substr(0, 80)
+				if not nm.is_empty():
+					target["name"] = nm
+			if params.has("default_volume_db"):
+				target["default_volume_db"] = clampf(float(params["default_volume_db"]), -40.0, 6.0)
+			ctx["audit_audio"] = true
+			var res := _commit_pet_mutation(ctx, "Updated audio asset '%s'" % str(target["id"]))
+			res.erase("manifest")
+			res["asset"] = target
+			return res
+
+		"delete_asset":
+			var rel: String = _resolve_audio_asset_file(m, str(params.get("asset_id", "")), str(params.get("file", "")))
+			if rel.is_empty():
+				return {"ok": false, "error": "Audio asset not found."}
+			var removed_cues: int = Edits.remove_audio_asset(m, rel)
+			ctx["audit_audio"] = true
+			var res := _commit_pet_mutation(ctx, "Deleted audio asset '%s'" % rel)
+			res.erase("manifest")
+			res["removed_file"] = rel
+			res["removed_cues"] = removed_cues
+			return res
+
+		"edit_asset":
+			var rel: String = _resolve_audio_asset_file(m, str(params.get("asset_id", "")), str(params.get("file", "")))
+			var op: String = str(params.get("operation", "")).to_lower().strip_edges()
+			if rel.is_empty() or not audio_map.has(rel):
+				return {"ok": false, "error": "Audio asset '%s' not loaded." % rel}
+			var edit_res := PetAudioEditor.edit_asset(pid, audio_map[rel], rel, op, params)
+			if not bool(edit_res.get("ok", false)):
+				return edit_res
+			var new_rel: String = str(edit_res["rel_path"])
+			audio_map[new_rel] = edit_res["stream"]
+			var mt := {
+				"file": new_rel,
+				"format": str(edit_res["format"]),
+				"duration": float(edit_res["duration"]),
+				"sample_rate": int(edit_res["sample_rate"]),
+				"stereo": bool(edit_res["stereo"]),
+				"bytes": int(edit_res["bytes"])
+			}
+			meta_map[new_rel] = mt
+			Edits.replace_audio_file(m, rel, new_rel, op == "crop" or op == "auto_trim")
+			ctx["audit_audio"] = true
+			var res := _commit_pet_mutation(ctx, "Edited audio '%s' (%s -> %s)" % [rel, op, new_rel])
+			res.erase("manifest")
+			res["previous_file"] = rel
+			res["new_file"] = new_rel
+			res["operation"] = op
+			res["converted_to_wav"] = bool(edit_res.get("converted_to_wav", false))
+			res["meta"] = mt
+			return res
+
+		"upsert_cue":
+			var ck: String = PetSchema.sanitize_slug(str(params.get("clip_name", "")))
+			var clips: Dictionary = m.get("clips", {})
+			if ck.is_empty() or not clips.has(ck):
+				return {"ok": false, "error": "Clip '%s' does not exist." % ck}
+			var cdef: Dictionary = clips[ck]
+			if not (cdef.get("audio") is Array):
+				cdef["audio"] = []
+			var cues: Array = cdef["audio"]
+			var raw_cid: String = str(params.get("cue_id", "")).strip_edges()
+			var cid: String = PetSchema.sanitize_slug(raw_cid) if not raw_cid.is_empty() else ""
+			var existing_idx: int = -1
+			if not cid.is_empty():
+				for i in range(cues.size()):
+					if cues[i] is Dictionary and str((cues[i] as Dictionary).get("id", "")) == cid:
+						existing_idx = i
+						break
+			var rel: String = _resolve_audio_asset_file(m, str(params.get("asset_id", "")), str(params.get("file", "")))
+			var cue: Dictionary
+			if existing_idx >= 0:
+				cue = (cues[existing_idx] as Dictionary).duplicate(true)
+				if not rel.is_empty():
+					cue["file"] = rel
+			else:
+				if cues.size() >= PetSchema.MAX_CLIP_AUDIO_CUES:
+					return {"ok": false, "error": "Clip '%s' reached max of %d audio cues." % [ck, PetSchema.MAX_CLIP_AUDIO_CUES]}
+				if rel.is_empty():
+					return {"ok": false, "error": "Provide asset_id or file when creating a new audio cue."}
+				var new_cid: String = cid if not cid.is_empty() else Edits.unique_id(rel.get_file().get_basename(), Edits.ids_of(cues))
+				cue = PetSchema.make_default_audio_cue(new_cid, rel, float(params.get("t", 0.0)), bool(cdef.get("loop", false)))
+			var cue_file: String = str(cue.get("file", ""))
+			if not audio_map.has(cue_file):
+				return {"ok": false, "error": "Audio file '%s' is not loaded in this pet. Import it first." % cue_file}
+			for fkey in ["t", "trim_start", "trim_end", "volume_db", "pitch", "pitch_jitter", "fade_in", "fade_out", "chance", "cooldown_sec"]:
+				if params.has(fkey):
+					cue[fkey] = float(params[fkey])
+			if params.has("stop_on_exit"):
+				cue["stop_on_exit"] = bool(params["stop_on_exit"])
+			if existing_idx >= 0:
+				cues[existing_idx] = cue
+			else:
+				cues.append(cue)
+			cdef["audio"] = PetSchema._sanitize_clip_audio(cues, float(cdef.get("duration", 1.0)))
+			ctx.active_clip = ck
+			ctx["audit_audio"] = true
+			var res := _commit_pet_mutation(ctx, "Audio cue '%s' set on clip '%s'" % [str(cue["id"]), ck])
+			res.erase("manifest")
+			res["clip_name"] = ck
+			res["audio"] = cdef["audio"]
+			return res
+
+		"delete_cue":
+			var ck: String = PetSchema.sanitize_slug(str(params.get("clip_name", "")))
+			var clips: Dictionary = m.get("clips", {})
+			if ck.is_empty() or not clips.has(ck):
+				return {"ok": false, "error": "Clip '%s' does not exist." % ck}
+			var cdef: Dictionary = clips[ck]
+			var cues: Array = cdef.get("audio", []) if (cdef.get("audio") is Array) else []
+			var removed: int = 0
+			if bool(params.get("clear_all", false)):
+				removed = cues.size()
+				cdef["audio"] = []
+			else:
+				var cid: String = PetSchema.sanitize_slug(str(params.get("cue_id", "")))
+				for i in range(cues.size() - 1, -1, -1):
+					if cues[i] is Dictionary and str((cues[i] as Dictionary).get("id", "")) == cid:
+						cues.remove_at(i)
+						removed += 1
+				if removed == 0:
+					return {"ok": false, "error": "Audio cue '%s' not found in clip '%s'." % [cid, ck]}
+				cdef["audio"] = cues
+			ctx["audit_audio"] = true
+			var res := _commit_pet_mutation(ctx, "Removed %d audio cue(s) from '%s'" % [removed, ck])
+			res.erase("manifest")
+			res["clip_name"] = ck
+			res["removed"] = removed
+			res["audio"] = cdef["audio"]
+			return res
+
+	return {"ok": false, "error": "Unknown audio.manage action: " + action}
+
+# ---------------------------------------------------------------------------
 # 7. MCP Read-Only Resources
 # ---------------------------------------------------------------------------
 func _cmd_read_resource(params: Dictionary) -> Dictionary:
@@ -2576,8 +3042,14 @@ func _cmd_read_resource(params: Dictionary) -> Dictionary:
 				"max_triggers": PetSchema.MAX_TRIGGERS,
 				"max_hitboxes": PetSchema.MAX_HITBOXES,
 				"max_grids": PetSchema.MAX_GRIDS,
-				"max_image_dimension": PetSchema.MAX_IMAGE_DIMENSION
+				"max_image_dimension": PetSchema.MAX_IMAGE_DIMENSION,
+				"max_audio_assets": PetSchema.MAX_AUDIO_ASSETS,
+				"max_clip_audio_cues": PetSchema.MAX_CLIP_AUDIO_CUES,
+				"max_audio_duration_sec": AudioSecurityValidator.MAX_AUDIO_DURATION_SEC
 			},
+			"audio_formats": AudioSecurityValidator.SUPPORTED_EXTS,
+			"audio_edit_operations": PetAudioEditor.OPERATIONS,
+			"audio_cue_example": PetSchema.make_default_audio_cue("click_1", "audio/click.ogg", 0.0, false),
 			"coordinate_system": {
 				"default_canvas_size": [320, 320],
 				"default_root_offset": [160.0, 210.0],

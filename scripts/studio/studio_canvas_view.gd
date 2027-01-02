@@ -297,6 +297,7 @@ func _build_viewport_stage() -> void:
 
 	onion_prev_rig = CharacterRigRuntime.new()
 	onion_prev_rig.name = "OnionPrev"
+	onion_prev_rig.set_audio_role("muted")
 	onion_prev_rig.modulate = Color(0.20, 0.90, 1.0, 0.25)
 	onion_prev_rig.visible = false
 	onion_prev_rig.set_process(false)
@@ -304,6 +305,7 @@ func _build_viewport_stage() -> void:
 
 	onion_next_rig = CharacterRigRuntime.new()
 	onion_next_rig.name = "OnionNext"
+	onion_next_rig.set_audio_role("muted")
 	onion_next_rig.modulate = Color(1.0, 0.72, 0.22, 0.22)
 	onion_next_rig.visible = false
 	onion_next_rig.set_process(false)
@@ -311,6 +313,7 @@ func _build_viewport_stage() -> void:
 
 	preview_rig = CharacterRigRuntime.new()
 	preview_rig.name = "LivePreviewRig"
+	preview_rig.set_audio_role("studio")
 	stage_root.add_child(preview_rig)
 
 	preview_behavior = BehaviorEngine.new()
@@ -351,7 +354,7 @@ func reset_camera() -> void:
 	pan_offset = ((gizmo_surface.size - csize * zoom) * 0.5).round()
 	_sync_stage_transform()
 
-func load_rig_data(manifest: Dictionary, textures: Dictionary, preserve_camera: bool = true) -> void:
+func load_rig_data(manifest: Dictionary, textures: Dictionary, preserve_camera: bool = true, audio_streams: Dictionary = {}) -> void:
 	read_only = PetPackIO.is_builtin_pet(manifest.id)
 	_edit_tools.visible = not read_only
 	_preview_tools.visible = read_only
@@ -362,7 +365,9 @@ func load_rig_data(manifest: Dictionary, textures: Dictionary, preserve_camera: 
 	_resizing_hitbox = false
 	_hover_idx = -1
 	_hold_pose(false)
+	preview_rig.set_audio_role("studio")
 	preview_rig.build_from_manifest(manifest, textures)
+	preview_rig.set_audio_streams(audio_streams)
 	onion_prev_rig.build_from_manifest(manifest, textures)
 	onion_next_rig.build_from_manifest(manifest, textures)
 	preview_accessories.visible = read_only and preview_rig.has_accessories()

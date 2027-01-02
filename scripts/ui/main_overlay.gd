@@ -12,6 +12,9 @@ var mcp_service: StudioMcpService
 
 var active_pet_id := "crt_bot_09"
 var show_hud_pill := true
+var audio_enabled := false
+var audio_volume := 0.8
+var studio_audio_enabled := true
 var manual_release_on_type := false:
 	set(on):
 		manual_release_on_type = on
@@ -68,6 +71,7 @@ func _ready() -> void:
 	BuiltinPetsGenerator.ensure_builtin_pets()
 	behavior = BehaviorEngine.new()
 	_load_preferences()
+	apply_audio_preferences()
 
 	x11_bridge = X11WindowBridge.new()
 	x11_bridge.name = "X11WindowBridge"
@@ -290,7 +294,10 @@ func load_and_activate_pet(pet_id: String) -> bool:
 				next.free()
 			push_warning(problem)
 			return false
+		next.set_audio_role("desktop")
+		next.set_audio_streams(data.get("audio_streams", {}))
 	else:
+		next.set_audio_role("desktop")
 		(next as CharacterRigRuntime).build_from_pack(data)
 	if next != rig:
 		if rig != null:
@@ -536,6 +543,8 @@ func _rebuild_context_menus() -> void:
 	context_menu.add_separator()
 	context_menu.add_check_item("Show activity bar", 20)
 	context_menu.set_item_checked(context_menu.get_item_index(20), show_hud_pill)
+	context_menu.add_check_item("Enable sound", 24)
+	context_menu.set_item_checked(context_menu.get_item_index(24), audio_enabled)
 	context_menu.add_check_item("Ghost: clicks pass through", 21)
 	context_menu.set_item_tooltip(context_menu.item_count - 1, "Only the Exit button in the corner stays clickable")
 	context_menu.set_item_checked(context_menu.get_item_index(21), x11_bridge.ghost_mode and not x11_bridge.pure_ghost_mode)
@@ -659,6 +668,12 @@ func _on_context_menu_id(id: int) -> void:
 				rig.set_accessories_visible(not _without_accessories.has(active_pet_id))
 				_update_passthrough_now()
 				_save_preferences()
+		24:
+			audio_enabled = not audio_enabled
+			apply_audio_preferences()
+			_save_preferences()
+			if is_instance_valid(studio_window) and studio_window.settings_tab != null:
+				studio_window.settings_tab.refresh_all()
 		31:
 			metrics.reset_session_counters()
 		99:
@@ -694,7 +709,13 @@ func open_pet_studio(open_settings: bool = false) -> void:
 		studio_window.switch_workspace_mode(PetStudioWindow.WorkspaceMode.SETTINGS)
 	studio_window.tree_exited.connect(func() -> void:
 		studio_window = null
+		PetAudioController.set_studio_audio_focus(false)
 	)
+
+func apply_audio_preferences() -> void:
+	PetAudioController.configure_preferences(audio_enabled, audio_volume, studio_audio_enabled)
+	if rig != null and rig.audio_controller != null and not audio_enabled:
+		rig.audio_controller.stop_clip_voices()
 
 func _load_preferences() -> void:
 	if not FileAccess.file_exists(ACTIVE_PET_PREF):
@@ -704,6 +725,9 @@ func _load_preferences() -> void:
 		var pd: Dictionary = parsed
 		active_pet_id = str(pd.get("active_pet_id", "crt_bot_09"))
 		show_hud_pill = bool(pd.get("show_hud_pill", true))
+		audio_enabled = bool(pd.get("audio_enabled", false))
+		audio_volume = clampf(float(pd.get("audio_volume", 0.8)), 0.0, 1.0)
+		studio_audio_enabled = bool(pd.get("studio_audio_enabled", true))
 		manual_release_on_type = bool(pd.get("manual_release_on_type", false))
 		behavior.typing_response.mode = str(pd.get("typing_response", "auto"))
 		if pd.get("without_accessories") is Dictionary:
@@ -719,6 +743,9 @@ func _save_preferences() -> void:
 		f.store_string(JSON.stringify({
 			"active_pet_id": active_pet_id,
 			"show_hud_pill": show_hud_pill,
+			"audio_enabled": audio_enabled,
+			"audio_volume": snappedf(audio_volume, 0.01),
+			"studio_audio_enabled": studio_audio_enabled,
 			"manual_release_on_type": manual_release_on_type,
 			"typing_response": behavior.typing_response.mode,
 			"without_accessories": _without_accessories,

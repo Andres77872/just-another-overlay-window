@@ -106,9 +106,13 @@ func _ensure_containers() -> void:
 		)
 		add_child(action_player_b)
 
+func is_scrubbing() -> bool:
+	return _scrubbing
+
 func build_from_pack(pack: Dictionary) -> void:
 	build_from_manifest(pack.manifest, pack.textures)
 	_sheet_masks = pack.get("input_masks", {}).duplicate()
+	set_audio_streams(pack.get("audio_streams", {}))
 
 func build_from_manifest(raw_manifest: Dictionary, loaded_textures: Dictionary, _loaded_models_3d: Dictionary = {}) -> void:
 	_ensure_containers()
@@ -478,6 +482,22 @@ func play_posture(clip_name: String, blend_sec: float = 0.18) -> void:
 	posture_player.play(clip_name, blend_sec if can_blend else 0.0)
 	_sample_sprites()
 	_trigger_clip_impulses(clip_name)
+	if audio_controller != null:
+		audio_controller.notify_channel_started(0, clip_name, 0.0)
+
+func play_posture_from(clip_name: String, start_pos: float = 0.0) -> void:
+	if not has_clip(clip_name):
+		return
+	_scrubbing = false
+	posture_player.play(clip_name, 0.0)
+	var clen: float = maxf(0.01, posture_player.current_animation_length)
+	var t: float = clampf(start_pos, 0.0, clen) if start_pos < clen - 0.005 else 0.0
+	posture_player.seek(t, true)
+	_sample_sprites()
+	if t <= 0.005:
+		_trigger_clip_impulses(clip_name)
+	if audio_controller != null:
+		audio_controller.notify_preview_started(clip_name, t)
 
 func play_action(clip_name: String, channel: int = 0) -> void:
 	if not has_clip(clip_name):
@@ -492,6 +512,8 @@ func play_action(clip_name: String, channel: int = 0) -> void:
 	target_player.seek(0.0, true)
 	_sample_sprites()
 	_trigger_clip_impulses(clip_name)
+	if audio_controller != null:
+		audio_controller.notify_channel_started(1 if (channel % 2 == 0) else 2, clip_name, 0.0)
 	# A compact layout can hide every animated part of an older key
 	# action. Transfer that tap to the first visible, sprung body.
 	if "key" in get_clip_tags(clip_name) and has_accessories():
@@ -515,6 +537,8 @@ func scrub_clip_at(clip_name: String, time_sec: float) -> void:
 	action_player_b.stop()
 	if not _scrubbing:
 		_scrubbing = true
+		if audio_controller != null:
+			audio_controller.stop_clip_voices()
 		# Springs stop while a pose is edited. Without this their last sway
 		# stays on the drawing, a few pixels away from the authored pose.
 		for entry in node_entries.values():
@@ -533,6 +557,8 @@ func reset_to_rest_pose() -> void:
 		posture_player.advance(0.0)
 		posture_player.stop()
 		_scrubbing = false
+		if audio_controller != null:
+			audio_controller.stop_clip_voices()
 		_sample_sprites()
 
 func _trigger_clip_impulses(clip_name: String) -> void:

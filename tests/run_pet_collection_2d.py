@@ -27,11 +27,14 @@ FIRST_KEY = "--first-key" in sys.argv
 REACTIVE = "--reactive" in sys.argv or RESTS or SIZES or COUNTER or POSES or FIRST_KEY or EXTERNAL_TYPING
 CREATION = "--creation" in sys.argv
 STUDIO_EDITING = "--studio-editing" in sys.argv
+AUDIO_SUITE = "--audio" in sys.argv
 PROTOTYPE = "--prototype" in sys.argv
 GNOME = "--gnome" in sys.argv or PROTOTYPE
 SCENE = "verify_models_3d.gd" if MODELS_3D else "verify_pet_collection_2d.gd"
 if VRM_MOTION:
     SCENE = "verify_vrm_motion.gd"
+elif AUDIO_SUITE:
+    SCENE = "verify_audio.gd"
 elif REACTIVE:
     SCENE = "verify_pet_poses.gd" if POSES else "verify_pet_reactions.gd"
 elif CREATION:
@@ -453,7 +456,7 @@ def run_inside():
         if COUNTER or EXTERNAL_TYPING:
             inputs.open_terminal()
         exercise(work, inputs, False)
-        if not any((MODELS_3D, REACTIVE, CREATION, STUDIO_EDITING, MIMI_IDLE)) and (work / "app/examples_packs/06_mimi_astral.petpack").exists():
+        if not any((MODELS_3D, REACTIVE, CREATION, STUDIO_EDITING, AUDIO_SUITE, MIMI_IDLE)) and (work / "app/examples_packs/06_mimi_astral.petpack").exists():
             exercise(work, inputs, True)
     finally:
         if inputs.terminal is not None and inputs.terminal.poll() is None:

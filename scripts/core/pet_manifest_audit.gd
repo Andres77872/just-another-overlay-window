@@ -3,7 +3,10 @@ extends RefCounted
 ## Authoring diagnostics shared by JSON, the catalogue and the package writer.
 ## Check the raw references before normalization can discard an author's work.
 ## The asset map contains textures or dimensions for 2D, model files for 3D.
-static func check(raw: Dictionary, assets: Dictionary = {}, require_assets := true) -> String:
+static func check(raw: Dictionary, assets: Dictionary = {}, require_assets := true, audio_assets_map: Dictionary = {}, require_audio := false) -> String:
+	var audio_problem := _check_audio(raw, audio_assets_map, require_audio)
+	if not audio_problem.is_empty():
+		return audio_problem
 	if raw.get("rig_mode") == "3d":
 		return _check_model(raw.get("model_3d"), assets, require_assets)
 	var nodes = raw.get("nodes", [])
@@ -229,6 +232,51 @@ static func _check_clip(clip: Variant, names: Dictionary, parts: Dictionary) -> 
 					return "Missing variant %s of %s." % [kf[1], id]
 				if key in ["scale", "position"] and not _pair(kf[1]):
 					return "Missing coordinate pair in %s.%s." % [id, key]
+	return ""
+
+static func _check_audio(raw: Dictionary, audio_map: Dictionary, require_audio: bool) -> String:
+	var raw_assets: Variant = raw.get("audio_assets", [])
+	if not (raw_assets is Array):
+		return "audio_assets must be a list."
+	var assets_arr: Array = raw_assets
+	if assets_arr.size() > PetSchema.MAX_AUDIO_ASSETS:
+		return "The pet exceeds the limit of %d audio assets." % PetSchema.MAX_AUDIO_ASSETS
+	var seen_ids := {}
+	for item in assets_arr:
+		if not (item is Dictionary):
+			return "Each audio asset must be an object."
+		var d: Dictionary = item
+		var file: String = str(d.get("file", "")).strip_edges()
+		if not PetSchema.is_safe_rel_path(file) or not (file.get_extension().to_lower() in AudioSecurityValidator.SUPPORTED_EXTS):
+			return "Audio asset requires a relative WAV, OGG, or MP3 path (%s)." % file
+		if require_audio and not audio_map.has(file):
+			return "Missing audio asset file (%s)." % file
+		var aid: String = PetSchema.sanitize_slug(str(d.get("id", file.get_file().get_basename())))
+		if seen_ids.has(aid):
+			return "Duplicate audio asset ID (%s)." % aid
+		seen_ids[aid] = true
+
+	var raw_clips: Variant = raw.get("clips", {})
+	if raw_clips is Dictionary:
+		for clip_key in (raw_clips as Dictionary).keys():
+			var cdef: Variant = (raw_clips as Dictionary)[clip_key]
+			if not (cdef is Dictionary):
+				continue
+			var cues: Variant = (cdef as Dictionary).get("audio", [])
+			if not (cues is Array):
+				return "Clip %s · audio must be a list." % str(clip_key)
+			var cues_arr: Array = cues
+			if cues_arr.size() > PetSchema.MAX_CLIP_AUDIO_CUES:
+				return "Clip %s · exceeds the limit of %d audio cues." % [str(clip_key), PetSchema.MAX_CLIP_AUDIO_CUES]
+			for citem in cues_arr:
+				if not (citem is Dictionary):
+					return "Clip %s · each audio cue must be an object." % str(clip_key)
+				var cd: Dictionary = citem
+				var cfile: String = str(cd.get("file", "")).strip_edges()
+				if not PetSchema.is_safe_rel_path(cfile) or not (cfile.get_extension().to_lower() in AudioSecurityValidator.SUPPORTED_EXTS):
+					return "Clip %s · invalid audio cue path (%s)." % [str(clip_key), cfile]
+				if require_audio and not audio_map.has(cfile):
+					return "Clip %s · missing audio file (%s)." % [str(clip_key), cfile]
 	return ""
 
 static func _pair(v: Variant) -> bool:

@@ -15,6 +15,10 @@ build/
 !/examples_packs/08_sumi.petpack
 !/examples_packs/09_selene.petpack
 !/examples_packs/10_rin.petpack
+!/examples_packs/11_hana.petpack
+!/examples_packs/12_kira.petpack
+!/examples_packs/13_yuki.petpack
+!/examples_packs/14_lina.petpack
 !/examples_packs/nimbo_airship.petpack
 !/examples_packs/siro_sky_courier.petpack
 !/examples_packs/siro_ii_atlas.petpack

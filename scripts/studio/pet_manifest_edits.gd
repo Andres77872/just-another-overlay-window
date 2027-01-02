@@ -65,6 +65,72 @@ static func remove_clip(manifest: Dictionary, name: String, from_library := fals
 			else:
 				rule.play.clips = keep
 
+static func remove_audio_asset(manifest: Dictionary, rel_file: String) -> int:
+	var assets: Array = manifest.get("audio_assets", [])
+	for i in range(assets.size() - 1, -1, -1):
+		if assets[i] is Dictionary and str((assets[i] as Dictionary).get("file", "")) == rel_file:
+			assets.remove_at(i)
+	var removed_cues: int = 0
+	var clips: Dictionary = manifest.get("clips", {})
+	for cdef in clips.values():
+		if cdef is Dictionary and (cdef as Dictionary).get("audio") is Array:
+			var cues: Array = (cdef as Dictionary)["audio"]
+			for j in range(cues.size() - 1, -1, -1):
+				if cues[j] is Dictionary and str((cues[j] as Dictionary).get("file", "")) == rel_file:
+					cues.remove_at(j)
+					removed_cues += 1
+	return removed_cues
+
+static func replace_audio_file(manifest: Dictionary, old_rel: String, new_rel: String, reset_trim: bool = false) -> void:
+	var assets: Array = manifest.get("audio_assets", [])
+	for item in assets:
+		if item is Dictionary and str((item as Dictionary).get("file", "")) == old_rel:
+			(item as Dictionary)["file"] = new_rel
+	var clips: Dictionary = manifest.get("clips", {})
+	for cdef in clips.values():
+		if cdef is Dictionary and (cdef as Dictionary).get("audio") is Array:
+			for cue in ((cdef as Dictionary)["audio"] as Array):
+				if cue is Dictionary and str((cue as Dictionary).get("file", "")) == old_rel:
+					(cue as Dictionary)["file"] = new_rel
+					if reset_trim:
+						(cue as Dictionary)["trim_start"] = 0.0
+						(cue as Dictionary)["trim_end"] = 0.0
+
+static func scale_clip_audio_times(cdef: Dictionary, ratio: float, new_dur: float) -> void:
+	var cues: Variant = cdef.get("audio", [])
+	if not (cues is Array):
+		return
+	for cue in (cues as Array):
+		if cue is Dictionary:
+			(cue as Dictionary)["t"] = clampf(snappedf(float((cue as Dictionary).get("t", 0.0)) * ratio, 0.001), 0.0, new_dur)
+
+static func reverse_clip_audio_times(cdef: Dictionary, dur: float) -> void:
+	var cues: Variant = cdef.get("audio", [])
+	if not (cues is Array):
+		return
+	for cue in (cues as Array):
+		if cue is Dictionary:
+			(cue as Dictionary)["t"] = clampf(snappedf(dur - float((cue as Dictionary).get("t", 0.0)), 0.001), 0.0, dur)
+	(cues as Array).sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["t"]) < float(b["t"]))
+
+static func repeat_clip_audio(cdef: Dictionary, cycle_dur: float, count: int) -> void:
+	var cues: Variant = cdef.get("audio", [])
+	if not (cues is Array) or (cues as Array).is_empty() or count <= 1:
+		return
+	var orig: Array = (cues as Array).duplicate(true)
+	var out: Array = []
+	for rep in range(count):
+		for item in orig:
+			if out.size() >= PetSchema.MAX_CLIP_AUDIO_CUES:
+				break
+			if item is Dictionary:
+				var copy: Dictionary = (item as Dictionary).duplicate(true)
+				if rep > 0:
+					copy["id"] = unique_id("%s_r%d" % [str(copy.get("id", "cue")).left(50), rep + 1], ids_of(out))
+				copy["t"] = snappedf(float(copy.get("t", 0.0)) + float(rep) * cycle_dur, 0.001)
+				out.append(copy)
+	cdef["audio"] = out
+
 static func _mentions(condition: Dictionary, type: String, id: String) -> bool:
 	if condition.get("type") == type and condition.get("zone_id",condition.get("value")) == id:
 		return true

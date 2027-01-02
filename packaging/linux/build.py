@@ -19,6 +19,7 @@ GODOT = os.environ.get("GODOT_BIN") or shutil.which("godot") or shutil.which("go
 PUBLIC_PACKS = (
     "01_brizna", "02_nori", "03_ascua", "04_nacar", "05_cora",
     "07_miso", "08_sumi", "09_selene", "10_rin",
+    "11_hana", "12_kira", "13_yuki", "14_lina",
     "nimbo_airship", "siro_sky_courier", "siro_ii_atlas",
 )
 
@@ -87,8 +88,8 @@ def build(work, version):
     copy(HERE / "notices.gd", app / "notices.gd")
     godot("--script", "res://build_presets.gd", "--", examples)
     godot("--script", "res://notices.gd", "--", licenses)
-    if len(list(examples.glob("*.petpack"))) != 22:
-        raise SystemExit("The release catalogue must contain 22 pets.")
+    if len(list(examples.glob("*.petpack"))) != 26:
+        raise SystemExit("The release catalogue must contain 26 pets.")
     return package
 
 

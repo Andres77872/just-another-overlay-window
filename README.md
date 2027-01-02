@@ -17,7 +17,7 @@ A desktop pet for Linux that sits above your windows and reacts to your typing, 
 
 ![Fifteen of the included pets, captured while reacting to typing](screenshots/pets.png)
 
-A fresh checkout has 22 pets in the example catalog. Twelve ship as files in [`examples_packs/`](examples_packs) and the app generates the other ten on first use. The gallery shows 15 of them.
+A fresh checkout has 26 pets in the example catalog. Sixteen ship as files in [`examples_packs/`](examples_packs) and the app generates the other ten on first use. The gallery shows 15 of them.
 
 ## Linux x86_64 release
 
@@ -30,7 +30,7 @@ cd just-another-overlay-window-v0.1.0-linux-x86_64
 ./run_overlay.sh --studio
 ```
 
-The archive includes the Godot runtime, native helpers and all 22 examples. Keep the extracted files together. You need glibc 2.38 or newer, X11 or XWayland, OpenGL 3.3 and the X11, Xext and Xi runtime libraries. Start without `--studio` for the pet alone. On minimal Ubuntu systems, install `libxkbcommon0` and `libdbus-1-3` for keyboard layout and desktop integration. See the [Linux guide](packaging/linux/README.md) for upgrade instructions.
+The archive includes the Godot runtime, native helpers and all 26 examples. Keep the extracted files together. You need glibc 2.38 or newer, X11 or XWayland, OpenGL 3.3 and the X11, Xext and Xi runtime libraries. Start without `--studio` for the pet alone. On minimal Ubuntu systems, install `libxkbcommon0` and `libdbus-1-3` for keyboard layout and desktop integration. See the [Linux guide](packaging/linux/README.md) for upgrade instructions.
 
 ## Running from source
 

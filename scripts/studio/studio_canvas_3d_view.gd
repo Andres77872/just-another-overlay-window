@@ -210,6 +210,7 @@ func _build_stage() -> void:
 
 	preview_rig = CharacterRig3DRuntime.new()
 	preview_rig.name = "StudioPreviewRig3D"
+	preview_rig.set_audio_role("studio")
 	viewport_holder.add_child(preview_rig)
 
 	preview_behavior = BehaviorEngine.new()
@@ -258,11 +259,13 @@ func set_active_axis(axis_idx: int) -> void:
 		_axis_btns[i].set_pressed_no_signal(i == active_axis)
 	gizmo_surface.queue_redraw()
 
-func load_rig_data_3d(manifest: Dictionary, _textures: Dictionary, models_3d: Dictionary, preserve_camera: bool = true) -> String:
+func load_rig_data_3d(manifest: Dictionary, _textures: Dictionary, models_3d: Dictionary, preserve_camera: bool = true, audio_streams: Dictionary = {}) -> String:
 	var previous := str(preview_rig.manifest.get("model_3d", {}).get("file", ""))
+	preview_rig.set_audio_role("studio")
 	var problem := preview_rig.try_build_3d(manifest, models_3d)
 	if not problem.is_empty():
 		return problem
+	preview_rig.set_audio_streams(audio_streams)
 	_dragging_gizmo = false
 	_dragging_ik_hand = -1
 	_orbiting = false
